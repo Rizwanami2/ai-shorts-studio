@@ -223,7 +223,7 @@ fun SettingsScreen(
               val res = gemini.testApiKey(apiKeyInput)
               keyStatus =
                 res.fold(
-                  onSuccess = { "Verified (${AppPreferences.maskApiKey(apiKeyInput)})" },
+                  onSuccess = { summary -> "Verified (${AppPreferences.maskApiKey(apiKeyInput)}): $summary" },
                   onFailure = { "Error: ${it.message}" },
                 )
               isTestingKey = false

@@ -462,4 +462,36 @@ class StandaloneStudioTests {
     assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_IMAGE))
     assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_TTS))
   }
+
+  @Test
+  fun geminiCatalogDiscoveryFenceStrippingAnd400FallbackWorkCleanly() {
+    val fenced = "```json\n{\"hook\":\"Wait until the end\",\"title\":\"Amazing\"}\n```"
+    assertEquals(
+      "{\"hook\":\"Wait until the end\",\"title\":\"Amazing\"}",
+      GeminiRestClient.stripMarkdownJsonFence(fenced),
+    )
+
+    val catalog =
+      listOf(
+        "models/gemini-2.5-flash",
+        "models/gemini-3.8-flash",
+        "models/gemini-2.5-flash-image",
+        "models/text-embedding-004",
+      )
+    val discoveredText =
+      GeminiRestClient.pickPreferredModelsFromCatalog(
+        availableIds = catalog,
+        preferredDefaults = GeminiRestClient.TEXT_MODEL_FALLBACKS,
+      ) { id ->
+        id.contains("gemini") && !id.contains("embedding") && !id.contains("image")
+      }
+    // Preferred 3.8-flash comes before 2.5-flash, and embedding is excluded
+    assertEquals(listOf("gemini-3.8-flash", "gemini-2.5-flash"), discoveredText)
+
+    // Switchable 400 payload/schema/billing mismatch triggers fallback
+    assertTrue(GeminiRestClient.shouldSwitchModel(400, "Unknown name \"response_format\": Cannot find field"))
+    assertTrue(GeminiRestClient.shouldSwitchModel(400, "Billing account required for this paid tier model"))
+    // Auth error still stops immediately
+    assertFalse(GeminiRestClient.shouldSwitchModel(401, "Invalid API key"))
+  }
 }
