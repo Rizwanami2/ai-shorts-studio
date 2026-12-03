@@ -78,12 +78,14 @@ import com.aishorts.studio.data.ChannelRecipes
 import com.aishorts.studio.data.LocalShortsStore
 import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.GeminiRestClient
+import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.TranslationPack
 import com.aishorts.studio.network.VideoItem
 import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.components.PublishPrivacyAndScheduleSection
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
+import com.aishorts.studio.ui.components.UploadDestinationsRow
 import com.aishorts.studio.util.CoverGenerator
 import com.aishorts.studio.util.MediaHelper
 import com.aishorts.studio.util.VideoUtil
@@ -145,10 +147,12 @@ fun LibraryScreen(
   gemini: GeminiRestClient,
   aiText: AiTextClient,
   youTubeClient: YouTubeClient,
+  metaSocialClient: MetaSocialClient? = null,
   initialSelectedId: String? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val metaSocial = remember(metaSocialClient) { metaSocialClient ?: MetaSocialClient(preferences) }
 
   var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
   var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -184,6 +188,11 @@ fun LibraryScreen(
   var batchLibraryCustomScheduleIso by remember { mutableStateOf<String?>(null) }
   var batchLibraryStaggerHours by remember { mutableIntStateOf(24) }
 
+  // Cross-platform destination toggles (shared across upload dialogs)
+  var targetUploadYt by remember { mutableStateOf(youTubeClient.getStatus().isAuthorized) }
+  var targetUploadFb by remember { mutableStateOf(metaSocial.hasFacebookConfig() && preferences.isAutoUploadFacebook()) }
+  var targetUploadIg by remember { mutableStateOf(metaSocial.hasInstagramConfig() && preferences.isAutoUploadInstagram()) }
+
   // Own device single/multi video + thumbnail direct YouTube upload state
   var showCustomUploadDialog by remember { mutableStateOf(false) }
   var customBatchDrafts by remember { mutableStateOf<List<CustomUploadDraft>>(emptyList()) }
@@ -208,6 +217,9 @@ fun LibraryScreen(
     privacyMode: String,
     scheduleIso: String?,
     staggerHours: Int,
+    uploadYt: Boolean = true,
+    uploadFb: Boolean = false,
+    uploadIg: Boolean = false,
   ) {
     if (items.isEmpty()) return
     scope.launch {
@@ -219,7 +231,6 @@ fun LibraryScreen(
       var lastErrorMsg: String? = null
 
       items.forEachIndexed { idx, item ->
-        statusText = "Uploading ${idx + 1}/${items.size}: '${item.title}'..."
         val thumbUploadFile = (item.cover_path ?: item.thumbnail_path)?.let(::File)
         val schedResult =
           runCatching {
@@ -239,33 +250,90 @@ fun LibraryScreen(
         if (firstSchedIso == null) firstSchedIso = itemSchedIso
         val effectivePrivacy = if (itemSchedIso != null) "private" else privacyMode
 
-        youTubeClient.uploadShort(
-          videoFile = File(item.file_path),
-          title = item.title,
-          description = item.description,
-          tags = item.hashtags,
-          privacyStatus = effectivePrivacy,
-          isShort = item.aspect_ratio != "16:9" && item.duration_seconds <= 180.0,
-          thumbnailFile = thumbUploadFile,
-          publishAtIso = itemSchedIso,
-        ).onSuccess { res ->
-          uploadedCount++
-          if (firstUrl == null) firstUrl = res.shortsUrl
-          val updated =
-            store.upsertVideo(
-              item.copy(
-                youtube_video_id = res.videoId,
-                youtube_url = res.shortsUrl,
+        var latestItem = item
+        var itemAnySuccess = false
+
+        if (uploadYt && youTubeClient.getStatus().isAuthorized) {
+          statusText = "YouTube ${idx + 1}/${items.size}: '${item.title}'..."
+          youTubeClient.uploadShort(
+            videoFile = File(item.file_path),
+            title = item.title,
+            description = item.description,
+            tags = item.hashtags,
+            privacyStatus = effectivePrivacy,
+            isShort = item.aspect_ratio != "16:9" && item.duration_seconds <= 180.0,
+            thumbnailFile = thumbUploadFile,
+            publishAtIso = itemSchedIso,
+          ).onSuccess { res ->
+            itemAnySuccess = true
+            if (firstUrl == null) firstUrl = res.shortsUrl
+            latestItem =
+              store.upsertVideo(
+                latestItem.copy(
+                  youtube_video_id = res.videoId,
+                  youtube_url = res.shortsUrl,
+                )
               )
-            )
-          selectedVideo = updated
-        }.onFailure { err ->
-          lastErrorMsg = err.message
+            selectedVideo = latestItem
+          }.onFailure { err ->
+            lastErrorMsg = "YT: ${err.message}"
+          }
         }
+
+        if (uploadFb && metaSocial.hasFacebookConfig()) {
+          statusText = "Facebook ${idx + 1}/${items.size}: '${item.title}'..."
+          metaSocial.uploadToFacebookPage(
+            videoFile = File(item.file_path),
+            title = item.title,
+            description = item.facebook_caption.ifBlank { item.description },
+            hashtags = item.hashtags,
+            thumbnailFile = thumbUploadFile,
+            publishAtIso = itemSchedIso,
+            isPrivateDraft = privacyMode == "private",
+          ).onSuccess { fbRes ->
+            itemAnySuccess = true
+            if (firstUrl == null) firstUrl = fbRes.postUrl
+            latestItem =
+              store.upsertVideo(
+                latestItem.copy(
+                  facebook_post_id = fbRes.mediaId,
+                  facebook_url = fbRes.postUrl,
+                )
+              )
+            selectedVideo = latestItem
+          }.onFailure { err ->
+            lastErrorMsg = "FB: ${err.message}"
+          }
+        }
+
+        if (uploadIg && metaSocial.hasInstagramConfig()) {
+          statusText = "Instagram ${idx + 1}/${items.size}: '${item.title}'..."
+          metaSocial.uploadToInstagramReel(
+            videoFile = File(item.file_path),
+            title = item.title,
+            description = item.facebook_caption.ifBlank { item.description },
+            hashtags = item.hashtags,
+          ).onSuccess { igRes ->
+            itemAnySuccess = true
+            if (firstUrl == null) firstUrl = igRes.postUrl
+            latestItem =
+              store.upsertVideo(
+                latestItem.copy(
+                  instagram_media_id = igRes.mediaId,
+                  instagram_url = igRes.postUrl,
+                )
+              )
+            selectedVideo = latestItem
+          }.onFailure { err ->
+            lastErrorMsg = "IG: ${err.message}"
+          }
+        }
+
+        if (itemAnySuccess) uploadedCount++
       }
 
       refreshLibrary()
-      if (uploadedCount == items.size) {
+      if (uploadedCount == items.size && lastErrorMsg == null) {
         isError = false
         statusText =
           when {
@@ -276,12 +344,12 @@ fun LibraryScreen(
             firstSchedIso != null ->
               "Uploaded & scheduled $uploadedCount/${items.size} videos starting ${YouTubeClient.formatLocalScheduleLabel(firstSchedIso)}!"
             else ->
-              "Batch uploaded $uploadedCount/${items.size} videos to YouTube!"
+              "Batch uploaded $uploadedCount/${items.size} videos!"
           }
       } else {
         isError = uploadedCount == 0
         statusText =
-          "Uploaded $uploadedCount/${items.size} videos. ${lastErrorMsg?.let { "Error: $it" } ?: ""}".trim()
+          "Uploaded $uploadedCount/${items.size} videos. ${lastErrorMsg?.let { "Note: $it" } ?: ""}".trim()
       }
       isBusy = false
     }
@@ -616,6 +684,47 @@ fun LibraryScreen(
             Spacer(Modifier.width(4.dp))
             Text("Translate")
           }
+          OutlinedButton(
+            onClick = {
+              runCatching {
+                MediaHelper.shareToFacebookApp(
+                  context = context,
+                  videoFile = File(current.file_path),
+                  title = current.title,
+                  caption = current.facebook_caption.ifBlank { current.description },
+                )
+              }.onFailure { e ->
+                isError = true
+                statusText = "FB share failed: ${e.message}"
+              }
+            },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(50),
+          ) {
+            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Share FB")
+          }
+          OutlinedButton(
+            onClick = {
+              runCatching {
+                MediaHelper.shareToInstagramReels(
+                  context = context,
+                  videoFile = File(current.file_path),
+                  caption = MetaSocialClient.buildSocialCaption(current.title, current.description, current.hashtags),
+                )
+              }.onFailure { e ->
+                isError = true
+                statusText = "IG share failed: ${e.message}"
+              }
+            },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(50),
+          ) {
+            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Share IG")
+          }
         }
       }
     } else {
@@ -749,7 +858,13 @@ fun LibraryScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               StatusPill(text = "${item.duration_seconds}s • ${item.aspect_ratio}")
               if (item.youtube_url != null) {
-                StatusPill(text = "Live", positive = true)
+                StatusPill(text = "YT", positive = true)
+              }
+              if (item.facebook_url != null) {
+                StatusPill(text = "FB", positive = true)
+              }
+              if (item.instagram_url != null) {
+                StatusPill(text = "IG", positive = true)
               }
             }
           }
@@ -934,6 +1049,17 @@ fun LibraryScreen(
             label = { Text("Tags (comma separated)") },
             singleLine = true,
           )
+          UploadDestinationsRow(
+            ytAuthorized = youTubeClient.getStatus().isAuthorized,
+            uploadYt = targetUploadYt,
+            onUploadYtChange = { targetUploadYt = it },
+            fbConfigured = metaSocial.hasFacebookConfig(),
+            uploadFb = targetUploadFb,
+            onUploadFbChange = { targetUploadFb = it },
+            igConfigured = metaSocial.hasInstagramConfig(),
+            uploadIg = targetUploadIg,
+            onUploadIgChange = { targetUploadIg = it },
+          )
           PublishPrivacyAndScheduleSection(
             privacyMode = uploadPrivacy,
             onPrivacyModeChange = { uploadPrivacy = it },
@@ -994,6 +1120,9 @@ fun LibraryScreen(
               privacyMode = uploadPrivacy,
               scheduleIso = uploadCustomScheduleIso,
               staggerHours = 0,
+              uploadYt = targetUploadYt,
+              uploadFb = targetUploadFb,
+              uploadIg = targetUploadIg,
             )
           },
           enabled = reviewedFacts && reviewedRights && reviewedSyntheticDisclosure,
@@ -1190,6 +1319,10 @@ fun LibraryScreen(
   if (showBatchLibraryUploadDialog) {
     val batchItems = videos.filter { selectedLibraryIds.contains(it.id) }
     val ytAuthorized = youTubeClient.getStatus().isAuthorized
+    val anyPlatformReady =
+      (targetUploadYt && ytAuthorized) ||
+        (targetUploadFb && metaSocial.hasFacebookConfig()) ||
+        (targetUploadIg && metaSocial.hasInstagramConfig())
     AlertDialog(
       onDismissRequest = { showBatchLibraryUploadDialog = false },
       title = { Text("Batch Upload (${batchItems.size} Videos)") },
@@ -1202,6 +1335,17 @@ fun LibraryScreen(
             "Selected videos: ${batchItems.joinToString(", ") { it.title.take(22) }}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          UploadDestinationsRow(
+            ytAuthorized = ytAuthorized,
+            uploadYt = targetUploadYt,
+            onUploadYtChange = { targetUploadYt = it },
+            fbConfigured = metaSocial.hasFacebookConfig(),
+            uploadFb = targetUploadFb,
+            onUploadFbChange = { targetUploadFb = it },
+            igConfigured = metaSocial.hasInstagramConfig(),
+            uploadIg = targetUploadIg,
+            onUploadIgChange = { targetUploadIg = it },
           )
           PublishPrivacyAndScheduleSection(
             privacyMode = batchLibraryPrivacy,
@@ -1218,9 +1362,9 @@ fun LibraryScreen(
         Button(
           onClick = {
             showBatchLibraryUploadDialog = false
-            if (!ytAuthorized) {
+            if (!anyPlatformReady) {
               isError = true
-              statusText = "Connect YouTube in Settings first."
+              statusText = "Connect YouTube, Facebook Page, or Instagram in Settings first."
               return@Button
             }
             multiSelectMode = false
@@ -1230,11 +1374,14 @@ fun LibraryScreen(
               privacyMode = batchLibraryPrivacy,
               scheduleIso = batchLibraryCustomScheduleIso,
               staggerHours = batchLibraryStaggerHours,
+              uploadYt = targetUploadYt,
+              uploadFb = targetUploadFb,
+              uploadIg = targetUploadIg,
             )
           },
           enabled = batchItems.isNotEmpty() && (batchLibraryPrivacy != "custom_schedule" || !batchLibraryCustomScheduleIso.isNullOrBlank()),
         ) {
-          Text(if (ytAuthorized) "Upload All (${batchItems.size})" else "Connect YouTube")
+          Text(if (anyPlatformReady) "Upload All (${batchItems.size})" else "Connect Platforms")
         }
       },
       dismissButton = {
@@ -1462,6 +1609,17 @@ fun LibraryScreen(
               )
             }
 
+            UploadDestinationsRow(
+              ytAuthorized = ytAuthorized,
+              uploadYt = targetUploadYt,
+              onUploadYtChange = { targetUploadYt = it },
+              fbConfigured = metaSocial.hasFacebookConfig(),
+              uploadFb = targetUploadFb,
+              onUploadFbChange = { targetUploadFb = it },
+              igConfigured = metaSocial.hasInstagramConfig(),
+              uploadIg = targetUploadIg,
+              onUploadIgChange = { targetUploadIg = it },
+            )
             PublishPrivacyAndScheduleSection(
               privacyMode = customPrivacy,
               onPrivacyModeChange = { customPrivacy = it },
@@ -1501,15 +1659,19 @@ fun LibraryScreen(
         }
       },
       confirmButton = {
+        val anyTargetReady =
+          (targetUploadYt && ytAuthorized) ||
+            (targetUploadFb && metaSocial.hasFacebookConfig()) ||
+            (targetUploadIg && metaSocial.hasInstagramConfig())
         Button(
           onClick = {
             val savedItems = customBatchDrafts.map { store.upsertVideo(it.toVideoItem()) }
             selectedVideo = savedItems.firstOrNull()
             refreshLibrary()
-            if (!ytAuthorized) {
+            if (!anyTargetReady) {
               showCustomUploadDialog = false
               isError = true
-              statusText = "Saved ${savedItems.size} video(s) to Library. Connect YouTube in Settings to upload."
+              statusText = "Saved ${savedItems.size} video(s) to Library. Connect YouTube, Facebook, or Instagram in Settings."
               return@Button
             }
             showCustomUploadDialog = false
@@ -1518,6 +1680,9 @@ fun LibraryScreen(
               privacyMode = customPrivacy,
               scheduleIso = customScheduleIso,
               staggerHours = customStaggerHours,
+              uploadYt = targetUploadYt,
+              uploadFb = targetUploadFb,
+              uploadIg = targetUploadIg,
             )
           },
           enabled =
@@ -1529,10 +1694,10 @@ fun LibraryScreen(
           Spacer(Modifier.width(4.dp))
           Text(
             when {
-              !ytAuthorized -> "Save & Connect YT"
+              !anyTargetReady -> "Save & Connect"
               customBatchDrafts.size > 1 -> "Upload All (${customBatchDrafts.size})"
               customPrivacy == "custom_schedule" || customPrivacy == "scheduled" -> "Schedule Upload"
-              else -> "Upload to YouTube"
+              else -> "Upload Now"
             },
           )
         }

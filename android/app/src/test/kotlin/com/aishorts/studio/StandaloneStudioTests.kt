@@ -549,4 +549,33 @@ class StandaloneStudioTests {
     val label = YouTubeClient.formatLocalScheduleLabel(customIso, istZone)
     assertTrue(label.contains("Dec 5") && label.contains("8:30"))
   }
+
+  @Test
+  fun metaSocialCaptionAndScheduledTimestampWorkCleanly() {
+    val caption =
+      com.aishorts.studio.network.MetaSocialClient.buildSocialCaption(
+        title = "Hidden Pyramid Chamber",
+        description = "Watch until the final 5 seconds.",
+        hashtags = listOf("#Reels", "Mystery", "reels", "Ancient History"),
+      )
+    assertTrue(caption.contains("Hidden Pyramid Chamber"))
+    assertTrue(caption.contains("#Reels #Mystery #AncientHistory"))
+
+    val now = Instant.parse("2026-12-03T12:00:00Z")
+    // Timestamp already >= 10m in future preserves exact epoch seconds
+    val futureEpoch =
+      com.aishorts.studio.network.MetaSocialClient.computeFacebookScheduledUnixSeconds(
+        "2026-12-04T00:00:00Z",
+        nowInstant = now,
+      )
+    assertEquals(Instant.parse("2026-12-04T00:00:00Z").epochSecond, futureEpoch)
+
+    // Near-immediate timestamp is clamped to >= now + 10m per Meta Graph API rule
+    val clampedEpoch =
+      com.aishorts.studio.network.MetaSocialClient.computeFacebookScheduledUnixSeconds(
+        "2026-12-03T12:02:00Z",
+        nowInstant = now,
+      )
+    assertEquals(now.plusSeconds(600L).epochSecond, clampedEpoch)
+  }
 }

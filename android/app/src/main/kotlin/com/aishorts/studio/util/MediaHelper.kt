@@ -141,24 +141,71 @@ object MediaHelper {
   }
 
   fun shareToYouTubeApp(context: Context, videoFile: File, title: String, description: String) {
+    val shareText = listOf(title, description, "#Shorts").filter { it.isNotBlank() }.joinToString("\n")
+    shareVideoToPackage(
+      context = context,
+      videoFile = videoFile,
+      subject = title.ifBlank { "AI Short" },
+      caption = shareText,
+      clipboardLabel = "YouTube Shorts Caption",
+      targetPackage = "com.google.android.youtube",
+      chooserTitle = "Share Short to YouTube",
+    )
+  }
+
+  fun shareToFacebookApp(context: Context, videoFile: File, title: String, caption: String) {
+    val fullText = listOf(title, caption).filter { it.isNotBlank() }.joinToString("\n\n")
+    shareVideoToPackage(
+      context = context,
+      videoFile = videoFile,
+      subject = title.ifBlank { "Facebook Reel" },
+      caption = fullText,
+      clipboardLabel = "Facebook Reel Caption",
+      targetPackage = "com.facebook.katana",
+      chooserTitle = "Share Video to Facebook",
+    )
+  }
+
+  fun shareToInstagramReels(context: Context, videoFile: File, caption: String) {
+    shareVideoToPackage(
+      context = context,
+      videoFile = videoFile,
+      subject = "Instagram Reel",
+      caption = caption,
+      clipboardLabel = "Instagram Reel Caption",
+      targetPackage = "com.instagram.android",
+      chooserTitle = "Share Video to Instagram",
+    )
+  }
+
+  private fun shareVideoToPackage(
+    context: Context,
+    videoFile: File,
+    subject: String,
+    caption: String,
+    clipboardLabel: String,
+    targetPackage: String,
+    chooserTitle: String,
+  ) {
     val uri: Uri =
       FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", videoFile)
-    val shareText = listOf(title, description, "#Shorts").filter { it.isNotBlank() }.joinToString("\n")
-    copyText(context, "YouTube Shorts Caption", shareText)
+    if (caption.isNotBlank()) {
+      copyText(context, clipboardLabel, caption)
+    }
 
     val baseIntent =
       Intent(Intent.ACTION_SEND).apply {
         type = "video/mp4"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { "AI Short" })
-        putExtra(Intent.EXTRA_TEXT, shareText)
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, caption)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
-    val youtubeIntent = Intent(baseIntent).apply { setPackage("com.google.android.youtube") }
-    val resolved = youtubeIntent.resolveActivity(context.packageManager)
+    val targeted = Intent(baseIntent).apply { setPackage(targetPackage) }
+    val resolved = targeted.resolveActivity(context.packageManager)
     val chooser =
-      if (resolved != null) youtubeIntent
-      else Intent.createChooser(baseIntent, "Share Short to YouTube")
+      if (resolved != null) targeted
+      else Intent.createChooser(baseIntent, chooserTitle)
     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     context.startActivity(chooser)
   }

@@ -10,6 +10,7 @@ import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.ScenePlan
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.VideoItem
+import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.util.CoverGenerator
 import com.aishorts.studio.util.VideoUtil
@@ -79,6 +80,7 @@ class VideoRenderEngine(
   private val gemini: GeminiRestClient = GeminiRestClient(),
   private val aiText: AiTextClient = AiTextClient(preferences, gemini),
   private val youTubeClient: YouTubeClient = YouTubeClient(preferences),
+  private val metaSocialClient: MetaSocialClient = MetaSocialClient(preferences),
 ) {
 
   suspend fun renderSingle(
@@ -471,6 +473,56 @@ class VideoRenderEngine(
             }
         }.onFailure { err ->
           finalStatus = "Saved locally, YouTube auto-upload failed: ${err.message}"
+        }
+      }
+
+      val thumbToUploadMeta = (savedItem.cover_path ?: savedItem.thumbnail_path)?.let(::File)
+      if (preferences.isAutoUploadFacebook() && metaSocialClient.hasFacebookConfig()) {
+        publishStatus(98, "Auto-uploading video to Facebook Page...")
+        val fbSchedIso =
+          if (request.uploadPrivacy == "scheduled") {
+            YouTubeClient.computeNextPeakIstPublishAtIso(savedItem.aspect_ratio)
+          } else null
+        metaSocialClient.uploadToFacebookPage(
+          videoFile = File(savedItem.file_path),
+          title = savedItem.title,
+          description = savedItem.facebook_caption.ifBlank { savedItem.description },
+          hashtags = savedItem.hashtags,
+          thumbnailFile = thumbToUploadMeta,
+          publishAtIso = fbSchedIso,
+          isPrivateDraft = request.uploadPrivacy == "private",
+        ).onSuccess { fbRes ->
+          savedItem =
+            store.upsertVideo(
+              savedItem.copy(
+                facebook_post_id = fbRes.mediaId,
+                facebook_url = fbRes.postUrl,
+              )
+            )
+          finalStatus = "$finalStatus • FB OK"
+        }.onFailure { err ->
+          finalStatus = "$finalStatus • FB err: ${err.message}"
+        }
+      }
+
+      if (preferences.isAutoUploadInstagram() && metaSocialClient.hasInstagramConfig()) {
+        publishStatus(99, "Auto-uploading Reel to Instagram...")
+        metaSocialClient.uploadToInstagramReel(
+          videoFile = File(savedItem.file_path),
+          title = savedItem.title,
+          description = savedItem.facebook_caption.ifBlank { savedItem.description },
+          hashtags = savedItem.hashtags,
+        ).onSuccess { igRes ->
+          savedItem =
+            store.upsertVideo(
+              savedItem.copy(
+                instagram_media_id = igRes.mediaId,
+                instagram_url = igRes.postUrl,
+              )
+            )
+          finalStatus = "$finalStatus • IG OK"
+        }.onFailure { err ->
+          finalStatus = "$finalStatus • IG err: ${err.message}"
         }
       }
 

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -53,6 +54,7 @@ import com.aishorts.studio.data.AppPreferences
 import com.aishorts.studio.network.AiTextProvider
 import com.aishorts.studio.network.AppUpdateInfo
 import com.aishorts.studio.network.GeminiRestClient
+import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.components.ExpandableSectionCard
 import com.aishorts.studio.ui.components.StatusPill
@@ -67,6 +69,7 @@ fun SettingsScreen(
   preferences: AppPreferences,
   gemini: GeminiRestClient,
   youTubeClient: YouTubeClient,
+  metaSocialClient: MetaSocialClient = MetaSocialClient(preferences),
   pendingUpdateInfo: AppUpdateInfo? = null,
   pendingApkFile: File? = null,
   onUpdateStateChanged: (AppUpdateInfo?, File?) -> Unit = { _, _ -> },
@@ -112,6 +115,15 @@ fun SettingsScreen(
   var nicheInput by remember { mutableStateOf(preferences.getChannelNiche()) }
   var audienceInput by remember { mutableStateOf(preferences.getTargetAudience()) }
   var blockedInput by remember { mutableStateOf(preferences.getBlockedTopics()) }
+
+  var fbPageIdInput by remember { mutableStateOf(preferences.getFacebookPageId()) }
+  var fbTokenInput by remember { mutableStateOf(preferences.getFacebookPageAccessToken()) }
+  var autoFbEnabled by remember { mutableStateOf(preferences.isAutoUploadFacebook()) }
+  var igUserIdInput by remember { mutableStateOf(preferences.getInstagramUserId()) }
+  var igTokenInput by remember { mutableStateOf(preferences.getInstagramAccessToken()) }
+  var autoIgEnabled by remember { mutableStateOf(preferences.isAutoUploadInstagram()) }
+  var isTestingMeta by remember { mutableStateOf(false) }
+  var metaStatusMsg by remember { mutableStateOf("") }
 
   val secretsFilePicker =
     rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -390,6 +402,160 @@ fun SettingsScreen(
 
       if (ytMessage.isNotEmpty()) {
         Text(ytMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+      }
+    }
+
+    // 2b. Facebook Page & Instagram Reels Auto-Upload (Meta Graph API v22.0)
+    val fbReady = metaSocialClient.hasFacebookConfig()
+    val igReady = metaSocialClient.hasInstagramConfig()
+    val metaBadge =
+      when {
+        fbReady && igReady -> "FB + IG Ready"
+        fbReady -> "FB Ready"
+        igReady -> "IG Ready"
+        else -> "Optional"
+      }
+    ExpandableSectionCard(
+      title = "Facebook & Instagram",
+      subtitle = "Auto-upload Reels & videos via Meta Graph API",
+      icon = Icons.Default.Share,
+      initiallyExpanded = false,
+      badge = {
+        StatusPill(text = metaBadge, positive = if (fbReady || igReady) true else null)
+      },
+    ) {
+      Text(
+        "Enter Meta Graph API tokens for hands-free auto-upload (or leave blank to use quick Share to Facebook/Instagram app).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      OutlinedTextField(
+        value = fbPageIdInput,
+        onValueChange = { fbPageIdInput = it },
+        label = { Text("Facebook Page ID") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      OutlinedTextField(
+        value = fbTokenInput,
+        onValueChange = { fbTokenInput = it },
+        label = { Text("Facebook Page Access Token") },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Auto-Upload to Facebook Page", style = MaterialTheme.typography.bodyMedium)
+        Switch(
+          checked = autoFbEnabled,
+          onCheckedChange = {
+            autoFbEnabled = it
+            preferences.setAutoUploadFacebook(it)
+          },
+        )
+      }
+      OutlinedTextField(
+        value = igUserIdInput,
+        onValueChange = { igUserIdInput = it },
+        label = { Text("Instagram Business/Creator User ID") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      OutlinedTextField(
+        value = igTokenInput,
+        onValueChange = { igTokenInput = it },
+        label = { Text("Instagram Token (optional if reusing Page Token)") },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Auto-Upload to Instagram Reels", style = MaterialTheme.typography.bodyMedium)
+        Switch(
+          checked = autoIgEnabled,
+          onCheckedChange = {
+            autoIgEnabled = it
+            preferences.setAutoUploadInstagram(it)
+          },
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            preferences.setFacebookPageId(fbPageIdInput)
+            preferences.setFacebookPageAccessToken(fbTokenInput)
+            preferences.setInstagramUserId(igUserIdInput)
+            preferences.setInstagramAccessToken(igTokenInput)
+            if (fbPageIdInput.isNotBlank() && fbTokenInput.isNotBlank()) {
+              autoFbEnabled = true
+              preferences.setAutoUploadFacebook(true)
+            }
+            if (igUserIdInput.isNotBlank() && (igTokenInput.isNotBlank() || fbTokenInput.isNotBlank())) {
+              autoIgEnabled = true
+              preferences.setAutoUploadInstagram(true)
+            }
+            metaStatusMsg = "Saved Facebook/Instagram settings!"
+          },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text("Save")
+        }
+        Button(
+          onClick = {
+            preferences.setFacebookPageId(fbPageIdInput)
+            preferences.setFacebookPageAccessToken(fbTokenInput)
+            preferences.setInstagramUserId(igUserIdInput)
+            preferences.setInstagramAccessToken(igTokenInput)
+            scope.launch {
+              isTestingMeta = true
+              metaStatusMsg = "Verifying Meta accounts..."
+              val msgs = mutableListOf<String>()
+              if (fbPageIdInput.isNotBlank() && fbTokenInput.isNotBlank()) {
+                metaSocialClient.verifyFacebookPage(fbPageIdInput, fbTokenInput)
+                  .onSuccess {
+                    autoFbEnabled = true
+                    preferences.setAutoUploadFacebook(true)
+                    msgs.add(it)
+                  }
+                  .onFailure { msgs.add("FB Error: ${it.message}") }
+              }
+              val effIgToken = igTokenInput.trim().ifBlank { fbTokenInput.trim() }
+              if (igUserIdInput.isNotBlank() && effIgToken.isNotBlank()) {
+                metaSocialClient.verifyInstagramAccount(igUserIdInput, effIgToken)
+                  .onSuccess {
+                    autoIgEnabled = true
+                    preferences.setAutoUploadInstagram(true)
+                    msgs.add(it)
+                  }
+                  .onFailure { msgs.add("IG Error: ${it.message}") }
+              }
+              metaStatusMsg =
+                if (msgs.isEmpty()) "Enter Facebook Page ID or Instagram User ID first."
+                else msgs.joinToString("\n")
+              isTestingMeta = false
+            }
+          },
+          enabled = !isTestingMeta,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text(if (isTestingMeta) "Checking..." else "Verify FB / IG")
+        }
+      }
+      if (metaStatusMsg.isNotEmpty()) {
+        Text(metaStatusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
       }
     }
 

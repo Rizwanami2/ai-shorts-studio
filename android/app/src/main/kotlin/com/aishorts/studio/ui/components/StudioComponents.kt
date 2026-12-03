@@ -443,3 +443,43 @@ fun PublishPrivacyAndScheduleSection(
     )
   }
 }
+
+@Composable
+fun UploadDestinationsRow(
+  ytAuthorized: Boolean,
+  uploadYt: Boolean,
+  onUploadYtChange: (Boolean) -> Unit,
+  fbConfigured: Boolean,
+  uploadFb: Boolean,
+  onUploadFbChange: (Boolean) -> Unit,
+  igConfigured: Boolean,
+  uploadIg: Boolean,
+  onUploadIgChange: (Boolean) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text("Auto-Upload Destinations", style = MaterialTheme.typography.labelMedium)
+    Row(
+      modifier = Modifier.horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      FilterChip(
+        selected = uploadYt && ytAuthorized,
+        enabled = ytAuthorized,
+        onClick = { onUploadYtChange(!uploadYt) },
+        label = { Text(if (ytAuthorized) "YouTube" else "YouTube (Setup)") },
+      )
+      FilterChip(
+        selected = uploadFb && fbConfigured,
+        enabled = fbConfigured,
+        onClick = { onUploadFbChange(!uploadFb) },
+        label = { Text(if (fbConfigured) "Facebook" else "Facebook (Setup)") },
+      )
+      FilterChip(
+        selected = uploadIg && igConfigured,
+        enabled = igConfigured,
+        onClick = { onUploadIgChange(!uploadIg) },
+        label = { Text(if (igConfigured) "Instagram" else "Instagram (Setup)") },
+      )
+    }
+  }
+}

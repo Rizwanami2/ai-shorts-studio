@@ -300,6 +300,46 @@ class AppPreferences(context: Context) {
     return cur
   }
 
+  // Meta (Facebook Page + Instagram Professional) Auto-Upload Config
+  fun getFacebookPageId(): String = prefs.getString(KEY_FB_PAGE_ID, "")?.trim() ?: ""
+
+  fun setFacebookPageId(pageId: String) {
+    prefs.edit().putString(KEY_FB_PAGE_ID, pageId.trim()).apply()
+  }
+
+  fun getFacebookPageAccessToken(): String = prefs.getString(KEY_FB_PAGE_TOKEN, "")?.trim() ?: ""
+
+  fun setFacebookPageAccessToken(token: String) {
+    prefs.edit().putString(KEY_FB_PAGE_TOKEN, token.trim()).apply()
+  }
+
+  fun isAutoUploadFacebook(): Boolean = prefs.getBoolean(KEY_AUTO_UPLOAD_FB, false)
+
+  fun setAutoUploadFacebook(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_AUTO_UPLOAD_FB, enabled).apply()
+  }
+
+  fun getInstagramUserId(): String = prefs.getString(KEY_IG_USER_ID, "")?.trim() ?: ""
+
+  fun setInstagramUserId(userId: String) {
+    prefs.edit().putString(KEY_IG_USER_ID, userId.trim()).apply()
+  }
+
+  fun getInstagramAccessToken(): String = prefs.getString(KEY_IG_ACCESS_TOKEN, "")?.trim() ?: ""
+
+  fun setInstagramAccessToken(token: String) {
+    prefs.edit().putString(KEY_IG_ACCESS_TOKEN, token.trim()).apply()
+  }
+
+  fun getEffectiveInstagramToken(): String =
+    getInstagramAccessToken().ifBlank { getFacebookPageAccessToken() }
+
+  fun isAutoUploadInstagram(): Boolean = prefs.getBoolean(KEY_AUTO_UPLOAD_IG, false)
+
+  fun setAutoUploadInstagram(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_AUTO_UPLOAD_IG, enabled).apply()
+  }
+
   companion object {
     private const val PREFS_NAME = "ai_shorts_standalone_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
@@ -338,6 +378,12 @@ class AppPreferences(context: Context) {
     private const val KEY_DAILY_AUTOPILOT_ENABLED = "daily_autopilot_enabled"
     private const val KEY_AUTOPILOT_LAST_DATE = "autopilot_last_run_date"
     private const val KEY_AUTOPILOT_CHIP_CURSOR = "autopilot_chip_cursor"
+    private const val KEY_FB_PAGE_ID = "fb_page_id"
+    private const val KEY_FB_PAGE_TOKEN = "fb_page_access_token"
+    private const val KEY_AUTO_UPLOAD_FB = "auto_upload_facebook"
+    private const val KEY_IG_USER_ID = "ig_user_id"
+    private const val KEY_IG_ACCESS_TOKEN = "ig_access_token"
+    private const val KEY_AUTO_UPLOAD_IG = "auto_upload_instagram"
     const val DEFAULT_GITHUB_REPO = "Rizwanami2/ai-shorts-studio"
 
     fun maskApiKey(raw: String): String {

@@ -42,6 +42,7 @@ import com.aishorts.studio.data.LocalShortsStore
 import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.AppUpdateInfo
 import com.aishorts.studio.network.GeminiRestClient
+import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.screens.GrowthScreen
@@ -68,6 +69,7 @@ fun AppNavigation() {
   val gemini = remember { GeminiRestClient() }
   val aiText = remember { AiTextClient(preferences, gemini) }
   val youTubeClient = remember { YouTubeClient(preferences) }
+  val metaSocialClient = remember { MetaSocialClient(preferences) }
 
   var currentTab by remember { mutableStateOf(AppTab.STUDIO) }
   var selectedVideoId by remember { mutableStateOf<String?>(null) }
@@ -190,6 +192,7 @@ fun AppNavigation() {
             gemini = gemini,
             aiText = aiText,
             youTubeClient = youTubeClient,
+            metaSocialClient = metaSocialClient,
             initialTopic = pendingStudioTopic,
             onTopicConsumed = { pendingStudioTopic = null },
             onOpenSettings = { currentTab = AppTab.SETTINGS },
@@ -217,6 +220,7 @@ fun AppNavigation() {
             gemini = gemini,
             aiText = aiText,
             youTubeClient = youTubeClient,
+            metaSocialClient = metaSocialClient,
             initialSelectedId = selectedVideoId,
           )
         AppTab.SETTINGS ->
@@ -224,6 +228,7 @@ fun AppNavigation() {
             preferences = preferences,
             gemini = gemini,
             youTubeClient = youTubeClient,
+            metaSocialClient = metaSocialClient,
             pendingUpdateInfo = startupUpdateInfo,
             pendingApkFile = startupApkFile,
             onUpdateStateChanged = { info, apk ->

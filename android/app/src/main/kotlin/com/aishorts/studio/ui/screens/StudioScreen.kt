@@ -76,6 +76,7 @@ import com.aishorts.studio.data.ChannelRecipes
 import com.aishorts.studio.data.LocalShortsStore
 import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.GeminiRestClient
+import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.QueuedTopic
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.VideoItem
@@ -88,6 +89,7 @@ import com.aishorts.studio.service.VideoRenderService
 import com.aishorts.studio.ui.components.PublishPrivacyAndScheduleSection
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
+import com.aishorts.studio.ui.components.UploadDestinationsRow
 import com.aishorts.studio.util.MediaHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -121,6 +123,7 @@ fun StudioScreen(
   gemini: GeminiRestClient,
   aiText: AiTextClient,
   youTubeClient: YouTubeClient? = null,
+  metaSocialClient: MetaSocialClient? = null,
   initialTopic: String? = null,
   onTopicConsumed: () -> Unit = {},
   onOpenSettings: () -> Unit,
@@ -178,6 +181,10 @@ fun StudioScreen(
   var studioUploadTagsText by remember { mutableStateOf("") }
   var studioUploadPrivacy by remember { mutableStateOf(autoUploadPrivacy) }
   var studioCustomScheduleIso by remember { mutableStateOf<String?>(null) }
+  val metaSocial = remember(metaSocialClient) { metaSocialClient ?: MetaSocialClient(preferences) }
+  var studioUploadYt by remember { mutableStateOf(youTubeClient?.getStatus()?.isAuthorized == true) }
+  var studioUploadFb by remember { mutableStateOf(metaSocial.hasFacebookConfig() && preferences.isAutoUploadFacebook()) }
+  var studioUploadIg by remember { mutableStateOf(metaSocial.hasInstagramConfig() && preferences.isAutoUploadInstagram()) }
   var isUploadingFromStudio by remember { mutableStateOf(false) }
 
   var isWritingScript by remember { mutableStateOf(false) }
@@ -1075,39 +1082,95 @@ fun StudioScreen(
               label = { Text("Hashtags / Tags (comma separated)") },
               singleLine = true,
             )
+            UploadDestinationsRow(
+              ytAuthorized = ytStatus?.isAuthorized == true,
+              uploadYt = studioUploadYt,
+              onUploadYtChange = { studioUploadYt = it },
+              fbConfigured = metaSocial.hasFacebookConfig(),
+              uploadFb = studioUploadFb,
+              onUploadFbChange = { studioUploadFb = it },
+              igConfigured = metaSocial.hasInstagramConfig(),
+              uploadIg = studioUploadIg,
+              onUploadIgChange = { studioUploadIg = it },
+            )
             PublishPrivacyAndScheduleSection(
               privacyMode = studioUploadPrivacy,
               onPrivacyModeChange = { studioUploadPrivacy = it },
               customScheduleIso = studioCustomScheduleIso,
               onCustomScheduleIsoChange = { studioCustomScheduleIso = it },
             )
-            OutlinedButton(
-              onClick = {
-                showStudioUploadDialog = false
-                try {
-                  MediaHelper.shareToYouTubeApp(
-                    context = context,
-                    videoFile = File(current.file_path),
-                    title = studioUploadTitle,
-                    description = studioUploadDesc,
-                  )
-                } catch (e: Exception) {
-                  isError = true
-                  statusText = "Share failed: ${e.message}"
-                }
-              },
+            Row(
               modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Share to YouTube App")
+              OutlinedButton(
+                onClick = {
+                  showStudioUploadDialog = false
+                  runCatching {
+                    MediaHelper.shareToYouTubeApp(
+                      context = context,
+                      videoFile = File(current.file_path),
+                      title = studioUploadTitle,
+                      description = studioUploadDesc,
+                    )
+                  }.onFailure { e ->
+                    isError = true
+                    statusText = "Share failed: ${e.message}"
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("YT App")
+              }
+              OutlinedButton(
+                onClick = {
+                  showStudioUploadDialog = false
+                  runCatching {
+                    MediaHelper.shareToFacebookApp(
+                      context = context,
+                      videoFile = File(current.file_path),
+                      title = studioUploadTitle,
+                      caption = studioUploadDesc,
+                    )
+                  }.onFailure { e ->
+                    isError = true
+                    statusText = "FB Share failed: ${e.message}"
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("FB App")
+              }
+              OutlinedButton(
+                onClick = {
+                  showStudioUploadDialog = false
+                  runCatching {
+                    MediaHelper.shareToInstagramReels(
+                      context = context,
+                      videoFile = File(current.file_path),
+                      caption = "$studioUploadTitle\n\n$studioUploadDesc",
+                    )
+                  }.onFailure { e ->
+                    isError = true
+                    statusText = "IG Share failed: ${e.message}"
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("IG Reels")
+              }
             }
           }
         },
         confirmButton = {
           Button(
             onClick = {
-              if (youTubeClient == null || ytStatus?.isAuthorized != true) {
+              val willYt = studioUploadYt && youTubeClient != null && ytStatus?.isAuthorized == true
+              val willFb = studioUploadFb && metaSocial.hasFacebookConfig()
+              val willIg = studioUploadIg && metaSocial.hasInstagramConfig()
+              if (!willYt && !willFb && !willIg) {
                 showStudioUploadDialog = false
                 onOpenSettings()
                 return@Button
@@ -1116,7 +1179,7 @@ fun StudioScreen(
               scope.launch {
                 isUploadingFromStudio = true
                 isError = false
-                statusText = "Uploading video, metadata & AI thumbnail to YouTube..."
+                statusText = "Uploading video & metadata..."
                 val tagsList =
                   studioUploadTagsText
                     .split(",")
@@ -1140,43 +1203,82 @@ fun StudioScreen(
                     }
                     null
                   }
-                youTubeClient.uploadShort(
-                  videoFile = File(current.file_path),
-                  title = studioUploadTitle,
-                  description = studioUploadDesc,
-                  tags = tagsList,
-                  privacyStatus = if (scheduledIso != null) "private" else studioUploadPrivacy,
-                  isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
-                  thumbnailFile = thumbFile,
-                  publishAtIso = scheduledIso,
-                ).onSuccess { res ->
-                  generatedVideo =
-                    store.upsertVideo(
-                      current.copy(
-                        title = studioUploadTitle.take(100),
-                        description = studioUploadDesc,
-                        hashtags = tagsList,
-                        youtube_video_id = res.videoId,
-                        youtube_url = res.shortsUrl,
-                      )
-                    )
-                  isError = false
-                  statusText =
-                    when {
-                      scheduledIso != null ->
-                        "Scheduled for ${YouTubeClient.formatLocalScheduleLabel(scheduledIso)}! ${res.shortsUrl}"
-                      res.thumbnailUploaded -> "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
-                      else -> "Uploaded to YouTube! ${res.shortsUrl}"
-                    }
-                }.onFailure { err ->
-                  isError = true
-                  statusText = "Upload error: ${err.message}"
+                var updatedItem =
+                  current.copy(
+                    title = studioUploadTitle.take(100),
+                    description = studioUploadDesc,
+                    hashtags = tagsList,
+                  )
+                val outcomes = mutableListOf<String>()
+                var anyError = false
+                if (willYt) {
+                  youTubeClient!!.uploadShort(
+                    videoFile = File(current.file_path),
+                    title = studioUploadTitle,
+                    description = studioUploadDesc,
+                    tags = tagsList,
+                    privacyStatus = if (scheduledIso != null) "private" else studioUploadPrivacy,
+                    isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
+                    thumbnailFile = thumbFile,
+                    publishAtIso = scheduledIso,
+                  ).onSuccess { res ->
+                    updatedItem = updatedItem.copy(youtube_video_id = res.videoId, youtube_url = res.shortsUrl)
+                    outcomes.add("YT OK (${res.shortsUrl})")
+                  }.onFailure { err ->
+                    anyError = true
+                    outcomes.add("YT err: ${err.message}")
+                  }
                 }
+                if (willFb) {
+                  statusText = "Uploading to Facebook Page..."
+                  metaSocial.uploadToFacebookPage(
+                    videoFile = File(current.file_path),
+                    title = studioUploadTitle,
+                    description = studioUploadDesc,
+                    hashtags = tagsList,
+                    thumbnailFile = thumbFile,
+                    publishAtIso = scheduledIso,
+                    isPrivateDraft = studioUploadPrivacy == "private",
+                  ).onSuccess { fbRes ->
+                    updatedItem = updatedItem.copy(facebook_post_id = fbRes.mediaId, facebook_url = fbRes.postUrl)
+                    outcomes.add("FB OK")
+                  }.onFailure { err ->
+                    anyError = true
+                    outcomes.add("FB err: ${err.message}")
+                  }
+                }
+                if (willIg) {
+                  statusText = "Uploading Reel to Instagram..."
+                  metaSocial.uploadToInstagramReel(
+                    videoFile = File(current.file_path),
+                    title = studioUploadTitle,
+                    description = studioUploadDesc,
+                    hashtags = tagsList,
+                  ).onSuccess { igRes ->
+                    updatedItem = updatedItem.copy(instagram_media_id = igRes.mediaId, instagram_url = igRes.postUrl)
+                    outcomes.add("IG OK")
+                  }.onFailure { err ->
+                    anyError = true
+                    outcomes.add("IG err: ${err.message}")
+                  }
+                }
+                generatedVideo = store.upsertVideo(updatedItem)
+                isError = anyError && outcomes.none { it.contains("OK") }
+                statusText = outcomes.joinToString(" • ")
                 isUploadingFromStudio = false
               }
             },
           ) {
-            Text(if (ytStatus?.isAuthorized == true) "Upload Now" else "Connect YouTube")
+            Text(
+              if (studioUploadYt && ytStatus?.isAuthorized == true ||
+                (studioUploadFb && metaSocial.hasFacebookConfig()) ||
+                (studioUploadIg && metaSocial.hasInstagramConfig())
+              ) {
+                "Upload Now"
+              } else {
+                "Connect Platforms"
+              },
+            )
           }
         },
         dismissButton = {
@@ -1386,12 +1488,18 @@ fun StudioScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Auto-Upload to YouTube", style = MaterialTheme.typography.titleSmall)
+            Text("Auto-Upload (YT / FB / IG)", style = MaterialTheme.typography.titleSmall)
             Text(
-              if (ytStatus?.isAuthorized == true) {
-                "Auto-publish MP4, title, description, hashtags & AI thumbnail ($autoUploadPrivacy)"
+              if (ytStatus?.isAuthorized == true || metaSocial.hasFacebookConfig() || metaSocial.hasInstagramConfig()) {
+                val active =
+                  listOfNotNull(
+                    if (ytStatus?.isAuthorized == true) "YouTube" else null,
+                    if (metaSocial.hasFacebookConfig() && preferences.isAutoUploadFacebook()) "Facebook" else null,
+                    if (metaSocial.hasInstagramConfig() && preferences.isAutoUploadInstagram()) "Instagram" else null,
+                  ).joinToString(" + ").ifBlank { "YouTube" }
+                "Auto-publish MP4, metadata & thumbnail to $active ($autoUploadPrivacy)"
               } else {
-                "Connect YouTube in Settings to enable hands-free upload"
+                "Connect YouTube / Facebook / Instagram in Settings for hands-free upload"
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
