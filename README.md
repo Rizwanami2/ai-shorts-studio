@@ -2,14 +2,15 @@
 
 100% standalone, 100% online Android application (**zero backend server required**). Built with an Obsidian Dark & Antique Gold Material 3 interface (`Theme.kt`), all heavy AI video and audio generation runs directly in Google's cloud so your phone stays fast and cool:
 
-- **Studio (100% Cloud Video & Script Engine)**
+- **Studio (100% Autonomous AI Video Engine)**
+  - **100% Autonomous AI Video Workflow**: unified Create screen (no separate `Link -> Video` or manual `From Image` pickers) where AI writes the script, scene breakdown, camera motion, sound design / SFX cues, voice selection, and keyframe images end-to-end
+  - **Automatic AI Keyframe Image-to-Video**: scenes flagged for `Image→Video` automatically generate AI keyframe images (`GeminiRestClient.generateKeyframeImage`) and feed them into `gemini-omni-1.2-flash` (with cached `kf_XX.bin` resume for chapters and automatic fallback to text-to-video on transient errors)
   - **Formats & Durations (Up to 10 Min / `600s`)**: `9:16` Vertical Shorts/Reels AND `16:9` Widescreen Videos with duration presets (`5s`, `10s`, `15s`, `1m`, `3m`, `5m`, `10m`) plus custom `1–10 min` slider
   - **Chaptered Long-Form Cloud Engine**: durations above `15s` automatically batch multi-chapter scripts (up to 40 coherent chapters via `AiTextClient.generateLongFormPlan`), render each `3–15s` chapter in Google's cloud with checkpoint caching (safe Cancel & Resume), and losslessly concatenate the MP4 chapters on-device via `MediaExtractor` + `MediaMuxer` (zero re-encoding)
-  - **6 Repetitious-Safe Visual Templates (`Auto-Rotate`)**: *Blueprint Cyan*, *Torchlight Stone*, *Telegraph Noir*, *Crimson Lore*, *Abyssal Sonar*, and *Desert Copper* — auto-rotated per video to help satisfy YouTube's Repetitious Content policy
-  - **Cloud Voice Vibes**: *Auto-Match*, *Dark Onyx*, *Warm Baritone*, *Thriller Blend*, and *Punchy Mystery*
+  - **6 Repetitious-Safe Visual Templates (`Auto-Rotate`)**: *Blueprint Cyan*, *Torchlight Stone*, *Telegraph Noir*, *Crimson Lore*, *Abyssal Sonar*, and *Desert Copper* — auto-matched or auto-rotated per video to help satisfy YouTube's Repetitious Content policy
+  - **Charon & Cloud Voice Vibes**: 1-tap inline voice selector on the Studio pill bar + Customize sheet featuring *Auto (AI Picks)*, *Charon*, *Dark Onyx*, *Warm Baritone*, *Thriller Blend*, and *Punchy Mystery*
   - **Channel Recipes & Quick Topic Chips**: *Lost Relics*, *AI & Tech*, *History*, *Storytime*, *Quiz / Facts*, *Repo / App*, *Custom*
-  - **URL / GitHub Repo Ingest**: extract facts directly from articles or GitHub repos into scripts (with SSRF guards)
-  - **Scene-by-Scene Script Repair & SEO Preflight**: edit or regenerate individual scenes and boost title/hashtags before generation
+  - **Scene-by-Scene Script Repair & SEO Preflight**: inspect AI sound direction, per-scene SFX/camera cues, and `AI Image→Video` badges, edit or regenerate individual scenes, and boost title/hashtags before generation
   - **Optional Extra Text AI Providers**: Gemini (`gemini-4-hydrogen`) default, with optional OpenAI, OpenRouter, or DeepSeek support for text scripts while cloud video runs on `gemini-omni-1.2-flash`
 - **Branded Cover PNG & Upload Package**
   - Lightweight single-frame **Cover PNG** generator (`CoverGenerator.kt`) with your customizable Brand Stamp, saveable directly to `Pictures/AIShortsStudio`

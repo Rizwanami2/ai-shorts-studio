@@ -1,8 +1,6 @@
 package com.aishorts.studio.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,8 +23,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -64,15 +60,12 @@ import com.aishorts.studio.data.ChannelRecipes
 import com.aishorts.studio.data.LocalShortsStore
 import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.GeminiRestClient
-import com.aishorts.studio.network.IngestedSource
+import com.aishorts.studio.network.ScenePlan
 import com.aishorts.studio.network.ScriptPlan
-import com.aishorts.studio.network.UrlIngestService
 import com.aishorts.studio.network.VideoItem
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
-import com.aishorts.studio.ui.components.StudioSegmentedBar
 import com.aishorts.studio.util.CoverGenerator
-import com.aishorts.studio.util.MediaHelper
 import com.aishorts.studio.util.VideoUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +79,6 @@ import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
-private val SHORT_DURATION_PRESETS = listOf(5, 10, 15)
 private val LONG_DURATION_PRESETS = listOf(5, 10, 15, 60, 180, 300, 600)
 
 private fun formatDurationLabel(seconds: Int): String =
@@ -103,10 +95,69 @@ private fun sanitizeJobKey(topic: String, durationSec: Int, ratio: String, resol
   return "${slug}_${durationSec}s_${ratio.replace(":", "x")}_${resolution}_${themeId}"
 }
 
-private enum class StudioMode(val id: String, val label: String) {
-  AI_VIDEO("video", "AI Video"),
-  FROM_IMAGE("image", "From Image"),
-  FROM_LINK("link", "Link -> Video"),
+private fun inferImageMimeType(bytes: ByteArray): String =
+  when {
+    bytes.size >= 4 &&
+      bytes[0] == 0x89.toByte() &&
+      bytes[1] == 0x50.toByte() &&
+      bytes[2] == 0x4E.toByte() &&
+      bytes[3] == 0x47.toByte() -> "image/png"
+    bytes.size >= 12 &&
+      bytes[0] == 'R'.code.toByte() &&
+      bytes[1] == 'I'.code.toByte() &&
+      bytes[2] == 'F'.code.toByte() &&
+      bytes[3] == 'F'.code.toByte() &&
+      bytes[8] == 'W'.code.toByte() &&
+      bytes[9] == 'E'.code.toByte() &&
+      bytes[10] == 'B'.code.toByte() &&
+      bytes[11] == 'P'.code.toByte() -> "image/webp"
+    else -> "image/jpeg"
+  }
+
+private suspend fun resolveKeyframeForScene(
+  gemini: GeminiRestClient,
+  geminiKey: String,
+  aspectRatio: String,
+  scene: ScenePlan?,
+  cacheFile: File?,
+  statusLabel: String,
+  onStatus: (String) -> Unit,
+): Pair<String, String>? {
+  if (scene == null || !scene.use_image_to_video) return null
+  val keyframePrompt = scene.image_prompt.ifBlank { scene.visual_prompt }.trim()
+  if (keyframePrompt.isBlank()) return null
+
+  if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 256L) {
+    val cachedBytes = withContext(Dispatchers.IO) { cacheFile.readBytes() }
+    return Base64.encodeToString(cachedBytes, Base64.NO_WRAP) to inferImageMimeType(cachedBytes)
+  }
+
+  onStatus(statusLabel)
+  val generated =
+    runCatching {
+      gemini.generateKeyframeImage(
+        apiKey = geminiKey,
+        prompt = keyframePrompt,
+        aspectRatio = aspectRatio,
+      )
+    }.onFailure { err ->
+      if (err is CancellationException) throw err
+    }.getOrNull() ?: return null
+
+  val (bytes, mimeType) = generated
+  if (bytes.isEmpty()) return null
+  if (cacheFile != null) {
+    withContext(Dispatchers.IO) {
+      val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+      tmp.writeBytes(bytes)
+      if (cacheFile.exists()) cacheFile.delete()
+      if (!tmp.renameTo(cacheFile)) {
+        tmp.copyTo(cacheFile, overwrite = true)
+        tmp.delete()
+      }
+    }
+  }
+  return Base64.encodeToString(bytes, Base64.NO_WRAP) to mimeType.ifBlank { "image/jpeg" }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,7 +175,6 @@ fun StudioScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  var mode by remember { mutableStateOf(StudioMode.AI_VIDEO) }
   var narratedMode by remember { mutableStateOf(true) }
   var aspectRatio by remember { mutableStateOf("9:16") }
   var duration by remember { mutableIntStateOf(15) }
@@ -141,19 +191,12 @@ fun StudioScreen(
   var language by remember { mutableStateOf("en") }
   var style by remember { mutableStateOf("cinematic") }
 
-  var ingestUrlInput by remember { mutableStateOf("") }
-  var ingestedSource by remember { mutableStateOf<IngestedSource?>(null) }
-  var isIngesting by remember { mutableStateOf(false) }
-
   var topic by remember { mutableStateOf("") }
   var title by remember { mutableStateOf("") }
   var description by remember { mutableStateOf("") }
   var hashtagsText by remember { mutableStateOf("#Shorts #AIShorts") }
   var scriptPlan by remember { mutableStateOf<ScriptPlan?>(null) }
   var editScriptExpanded by remember { mutableStateOf(false) }
-
-  var startImageUri by remember { mutableStateOf<Uri?>(null) }
-  var endImageUri by remember { mutableStateOf<Uri?>(null) }
 
   var showCustomizeSheet by remember { mutableStateOf(false) }
   var isWritingScript by remember { mutableStateOf(false) }
@@ -175,28 +218,11 @@ fun StudioScreen(
     }
   }
 
-  val startPicker =
-    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-      if (uri != null) startImageUri = uri
-    }
-  val endPicker =
-    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-      if (uri != null) {
-        endImageUri = uri
-        if (duration > 10) duration = 10
-      }
-    }
-
   val activeTextProvider = preferences.getTextProvider()
   val hasTextKey = preferences.getProviderApiKey(activeTextProvider).isNotEmpty()
   val hasGeminiKey = preferences.getGeminiApiKey().isNotEmpty()
-  val busy = isWritingScript || isGenerating || isIngesting || isBoostingSeo || regeneratingSceneIdx >= 0
-  val effectiveDuration =
-    when {
-      mode == StudioMode.FROM_IMAGE && endImageUri != null -> duration.coerceIn(5, 10)
-      mode == StudioMode.FROM_IMAGE -> duration.coerceIn(5, 15)
-      else -> duration.coerceIn(5, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
-    }
+  val busy = isWritingScript || isGenerating || isBoostingSeo || regeneratingSceneIdx >= 0
+  val effectiveDuration = duration.coerceIn(5, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
   val activeChapterCount = GeminiRestClient.computeChapterDurations(effectiveDuration).size
 
   val parsedTags =
@@ -241,101 +267,14 @@ fun StudioScreen(
       }
     }
 
-    StudioSegmentedBar(
-      items = StudioMode.entries.map { it.id to it.label },
-      selectedId = mode.id,
-      enabled = !busy,
-      onSelect = { id -> mode = StudioMode.entries.first { it.id == id } },
-    )
-
     // Hero Creation Card
     StudioCard(highlighted = true) {
-      if (mode == StudioMode.FROM_LINK) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          OutlinedTextField(
-            value = ingestUrlInput,
-            onValueChange = { ingestUrlInput = it },
-            label = { Text("Article or GitHub URL") },
-            placeholder = { Text("https://github.com/owner/repo") },
-            singleLine = true,
-            enabled = !busy,
-            modifier = Modifier.weight(1f),
-          )
-          Button(
-            onClick = {
-              scope.launch {
-                isIngesting = true
-                isError = false
-                statusText = "Reading link content..."
-                UrlIngestService.ingestUrl(ingestUrlInput)
-                  .onSuccess { src ->
-                    ingestedSource = src
-                    if (topic.isBlank()) topic = "Explain ${src.title}"
-                    statusText = "Loaded: ${src.title}"
-                  }
-                  .onFailure { err ->
-                    isError = true
-                    statusText = "Link error: ${err.message}"
-                  }
-                isIngesting = false
-              }
-            },
-            enabled = !busy && ingestUrlInput.isNotBlank(),
-            shape = RoundedCornerShape(12.dp),
-          ) {
-            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(if (isIngesting) "..." else "Fetch")
-          }
-        }
-        ingestedSource?.let { src ->
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            StatusPill(
-              text = "Source: ${src.title}",
-              positive = true,
-              modifier = Modifier.weight(1f, fill = false),
-            )
-            IconButton(onClick = { ingestedSource = null }, enabled = !busy) {
-              Icon(Icons.Default.Close, contentDescription = "Remove source", modifier = Modifier.size(18.dp))
-            }
-          }
-        }
-      }
-
-      if (mode == StudioMode.FROM_IMAGE) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          OutlinedButton(
-            onClick = { startPicker.launch("image/*") },
-            enabled = !busy,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (startImageUri != null) "Start Set" else "Start Frame")
-          }
-          OutlinedButton(
-            onClick = { endPicker.launch("image/*") },
-            enabled = !busy && startImageUri != null,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (endImageUri != null) "End Set" else "End (Opt)")
-          }
-        }
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        StatusPill(
+          text = "Autonomous AI Video • Script, Scenes, Keyframes, Voice & SFX",
+          positive = true,
+          icon = Icons.Default.AutoAwesome,
+        )
       }
 
       OutlinedTextField(
@@ -390,23 +329,10 @@ fun StudioScreen(
           selected = effectiveDuration > GeminiRestClient.MAX_SINGLE_CLIP_SECONDS,
           enabled = !busy,
           onClick = {
-            if (mode == StudioMode.FROM_IMAGE) {
-              duration =
-                if (endImageUri != null) {
-                  if (duration == 5) 10 else 5
-                } else {
-                  when (duration) {
-                    5 -> 10
-                    10 -> 15
-                    else -> 5
-                  }
-                }
-            } else {
-              val idx = LONG_DURATION_PRESETS.indexOf(effectiveDuration)
-              duration =
-                if (idx >= 0) LONG_DURATION_PRESETS[(idx + 1) % LONG_DURATION_PRESETS.size]
-                else 15
-            }
+            val idx = LONG_DURATION_PRESETS.indexOf(effectiveDuration)
+            duration =
+              if (idx >= 0) LONG_DURATION_PRESETS[(idx + 1) % LONG_DURATION_PRESETS.size]
+              else 15
           },
           label = {
             Text(
@@ -420,6 +346,16 @@ fun StudioScreen(
           enabled = !busy,
           onClick = { resolution = if (resolution == "1080p") "720p" else "1080p" },
           label = { Text(resolution) },
+        )
+        FilterChip(
+          selected = selectedVoice.id != "auto",
+          enabled = !busy,
+          onClick = {
+            val idx = ChannelRecipes.VOICE_PRESETS.indexOfFirst { it.id == selectedVoice.id }
+            selectedVoice =
+              ChannelRecipes.VOICE_PRESETS[(idx + 1) % ChannelRecipes.VOICE_PRESETS.size]
+          },
+          label = { Text("Voice: ${selectedVoice.label}") },
         )
         OutlinedButton(
           onClick = { showCustomizeSheet = true },
@@ -436,20 +372,18 @@ fun StudioScreen(
         }
       }
 
-      if (mode != StudioMode.FROM_IMAGE) {
-        Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          LONG_DURATION_PRESETS.forEach { presetSec ->
-            FilterChip(
-              selected = effectiveDuration == presetSec,
-              enabled = !busy,
-              onClick = { duration = presetSec },
-              label = { Text(formatDurationLabel(presetSec)) },
-            )
-          }
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        LONG_DURATION_PRESETS.forEach { presetSec ->
+          FilterChip(
+            selected = effectiveDuration == presetSec,
+            enabled = !busy,
+            onClick = { duration = presetSec },
+            label = { Text(formatDurationLabel(presetSec)) },
+          )
         }
       }
     }
@@ -483,7 +417,6 @@ fun StudioScreen(
                     aspectRatio = aspectRatio,
                     recipe = selectedRecipe,
                     theme = activeTheme,
-                    ingestedSource = ingestedSource,
                     onProgress = { msg -> statusText = msg },
                   )
                 } else {
@@ -495,7 +428,6 @@ fun StudioScreen(
                     aspectRatio = aspectRatio,
                     recipe = selectedRecipe,
                     theme = activeTheme,
-                    ingestedSource = ingestedSource,
                   )
                 }
               scriptPlan = plan
@@ -528,11 +460,7 @@ fun StudioScreen(
         }
       }
 
-      val canGenerate =
-        !busy &&
-          topic.isNotBlank() &&
-          hasGeminiKey &&
-          (mode != StudioMode.FROM_IMAGE || startImageUri != null)
+      val canGenerate = !busy && topic.isNotBlank() && hasGeminiKey
 
       if (isGenerating) {
         OutlinedButton(
@@ -564,51 +492,21 @@ fun StudioScreen(
               try {
                 val geminiKey = preferences.getGeminiApiKey()
                 val cleanTopic = topic.trim()
-
-                val chosenTheme =
-                  if (autoRotateTheme) {
-                    val idx = preferences.getAndAdvanceThemeIndex(ChannelRecipes.VISUAL_THEMES.size)
-                    ChannelRecipes.VISUAL_THEMES[idx].also { selectedTheme = it }
-                  } else selectedTheme
-
-                val chosenVoice =
-                  if (selectedVoice.id == "auto") {
-                    ChannelRecipes.VOICE_PRESETS.firstOrNull { it.id == chosenTheme.recommendedVoiceId }
-                      ?: selectedVoice
-                  } else selectedVoice
-
-                var resultTitle =
-                  title.trim().ifEmpty {
-                    if (aspectRatio == "9:16" && effectiveDuration <= 60) "$cleanTopic #Shorts" else cleanTopic
-                  }
-                var resultDesc = description.trim().ifEmpty { "Explore the story of $cleanTopic." }
-                var resultTags =
-                  parsedTags.ifEmpty {
-                    if (aspectRatio == "9:16") listOf("Shorts", "Mystery", "History")
-                    else listOf("Mystery", "Documentary", "History")
-                  }
-                var fbCaption = scriptPlan?.facebook_caption.orEmpty()
-                var pinnedComment = scriptPlan?.pinned_comment.orEmpty()
-                var istSlot =
-                  scriptPlan?.recommended_ist_slot.orEmpty().ifBlank {
-                    ChannelRecipes.recommendedIstSlot(aspectRatio)
-                  }
-
                 val chapters = GeminiRestClient.computeChapterDurations(effectiveDuration)
-                var finalInteractionId: String? = null
-                val resultMode: String
+                val initialTheme =
+                  if (autoRotateTheme) {
+                    ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
+                  } else {
+                    selectedTheme
+                  }
 
-                if (chapters.size == 1) {
-                  val singleSec = chapters.first()
-                  val promptToUse: String
-                  val startB64: String?
-                  val endB64: String?
-
-                  if (mode != StudioMode.FROM_IMAGE && narratedMode) {
-                    val plan =
-                      scriptPlan ?: run {
-                        statusText = "Writing script (${chosenTheme.label})..."
-                        progress = 22
+                val plan: ScriptPlan? =
+                  if (narratedMode) {
+                    val existing = scriptPlan
+                    if (chapters.size == 1) {
+                      existing ?: run {
+                        statusText = "Writing script (${initialTheme.label})..."
+                        progress = 20
                         aiText.generateScriptPlan(
                           topic = cleanTopic,
                           language = language,
@@ -616,20 +514,83 @@ fun StudioScreen(
                           sceneCount = 3,
                           aspectRatio = aspectRatio,
                           recipe = selectedRecipe,
-                          theme = chosenTheme,
-                          ingestedSource = ingestedSource,
-                        ).also { generated ->
-                          scriptPlan = generated
-                        }
+                          theme = initialTheme,
+                        ).also { scriptPlan = it }
                       }
-                    resultTitle = title.trim().ifEmpty { plan.title }
-                    resultDesc = description.trim().ifEmpty { plan.description }
-                    resultTags = parsedTags.ifEmpty { plan.hashtags }
-                    fbCaption = plan.facebook_caption
-                    pinnedComment = plan.pinned_comment
-                    istSlot =
-                      plan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) }
-                    promptToUse =
+                    } else if (existing != null && existing.scenes.size >= chapters.size) {
+                      existing
+                    } else {
+                      statusText =
+                        "Planning ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
+                      progress = 12
+                      aiText.generateLongFormPlan(
+                        topic = cleanTopic,
+                        language = language,
+                        style = style,
+                        chapterDurations = chapters,
+                        aspectRatio = aspectRatio,
+                        recipe = selectedRecipe,
+                        theme = initialTheme,
+                        onProgress = { msg -> statusText = msg },
+                      ).also { scriptPlan = it }
+                    }
+                  } else {
+                    scriptPlan
+                  }
+
+                val chosenTheme =
+                  if (autoRotateTheme) {
+                    val aiTheme =
+                      plan?.recommended_theme_id
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { id ->
+                          ChannelRecipes.VISUAL_THEMES.firstOrNull { it.id.equals(id, ignoreCase = true) }
+                        }
+                    (aiTheme
+                      ?: ChannelRecipes.VISUAL_THEMES[
+                        preferences.getAndAdvanceThemeIndex(ChannelRecipes.VISUAL_THEMES.size)
+                      ]).also { selectedTheme = it }
+                  } else {
+                    selectedTheme
+                  }
+
+                val chosenVoice =
+                  ChannelRecipes.resolveVoicePreset(
+                    selectedVoice = selectedVoice,
+                    planRecommendedVoiceId = plan?.recommended_voice_id,
+                    themeRecommendedVoiceId = chosenTheme.recommendedVoiceId,
+                  )
+
+                val resultTitle =
+                  title.trim().ifEmpty {
+                    plan?.title?.takeIf { it.isNotBlank() }
+                      ?: if (aspectRatio == "9:16" && effectiveDuration <= 60) "$cleanTopic #Shorts" else cleanTopic
+                  }
+                val resultDesc =
+                  description.trim().ifEmpty {
+                    plan?.description?.takeIf { it.isNotBlank() } ?: "Explore the story of $cleanTopic."
+                  }
+                val resultTags =
+                  parsedTags.ifEmpty {
+                    plan?.hashtags?.takeIf { it.isNotEmpty() }
+                      ?: if (aspectRatio == "9:16") listOf("Shorts", "Mystery", "History")
+                      else listOf("Mystery", "Documentary", "History")
+                  }
+                val fbCaption = plan?.facebook_caption.orEmpty()
+                val pinnedComment = plan?.pinned_comment.orEmpty()
+                val istSlot =
+                  plan?.recommended_ist_slot.orEmpty().ifBlank {
+                    ChannelRecipes.recommendedIstSlot(aspectRatio)
+                  }
+
+                var finalInteractionId: String? = null
+                val resultMode: String
+
+                if (chapters.size == 1) {
+                  val singleSec = chapters.first()
+                  val promptToUse =
+                    if (narratedMode && plan != null) {
                       GeminiRestClient.buildNarratedOmniPrompt(
                         plan = plan,
                         language = language,
@@ -639,23 +600,23 @@ fun StudioScreen(
                         theme = chosenTheme,
                         voice = chosenVoice,
                       )
-                    startB64 = null
-                    endB64 = null
-                    resultMode = if (mode == StudioMode.FROM_LINK) "link_narrated" else "narrated_omni"
-                  } else {
-                    promptToUse =
-                      scriptPlan?.video_prompt?.takeIf { it.isNotBlank() }
+                    } else {
+                      plan?.video_prompt?.takeIf { it.isNotBlank() }
                         ?: "Create a $aspectRatio video about $cleanTopic ($style style, spoken language: $language). ${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Zero screen watermarks."
-                    startB64 =
-                      if (mode == StudioMode.FROM_IMAGE) {
-                        startImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
-                      } else null
-                    endB64 =
-                      if (mode == StudioMode.FROM_IMAGE) {
-                        endImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
-                      } else null
-                    resultMode = if (mode == StudioMode.FROM_IMAGE) "image_to_video" else "text_to_video"
-                  }
+                    }
+                  resultMode = if (narratedMode) "narrated_omni" else "text_to_video"
+
+                  val keyframeScene = plan?.scenes?.firstOrNull { it.use_image_to_video }
+                  val keyframe =
+                    resolveKeyframeForScene(
+                      gemini = gemini,
+                      geminiKey = geminiKey,
+                      aspectRatio = aspectRatio,
+                      scene = keyframeScene,
+                      cacheFile = null,
+                      statusLabel = "Generating AI keyframe image...",
+                      onStatus = { statusText = it },
+                    )
 
                   statusText = "Rendering $aspectRatio video (${chosenTheme.label})..."
                   progress = 45
@@ -668,54 +629,13 @@ fun StudioScreen(
                       durationSec = singleSec,
                       resolution = resolution,
                       aspectRatio = aspectRatio,
-                      startImageBase64 = startB64,
-                      endImageBase64 = endB64,
+                      startImageBase64 = keyframe?.first,
+                      startImageMimeType = keyframe?.second ?: "image/jpeg",
                     )
                   finalInteractionId = interactionId
                   withContext(Dispatchers.IO) { outFile.writeBytes(videoBytes) }
                 } else {
-                  val plan =
-                    if (narratedMode) {
-                      val existing = scriptPlan
-                      val readyPlan =
-                        if (existing != null && existing.scenes.size >= chapters.size) {
-                          existing
-                        } else {
-                          statusText =
-                            "Planning ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
-                          progress = 12
-                          aiText.generateLongFormPlan(
-                            topic = cleanTopic,
-                            language = language,
-                            style = style,
-                            chapterDurations = chapters,
-                            aspectRatio = aspectRatio,
-                            recipe = selectedRecipe,
-                            theme = chosenTheme,
-                            ingestedSource = ingestedSource,
-                            onProgress = { msg -> statusText = msg },
-                          ).also { generated ->
-                            scriptPlan = generated
-                          }
-                        }
-                      resultTitle = title.trim().ifEmpty { readyPlan.title }
-                      resultDesc = description.trim().ifEmpty { readyPlan.description }
-                      resultTags = parsedTags.ifEmpty { readyPlan.hashtags }
-                      fbCaption = readyPlan.facebook_caption
-                      pinnedComment = readyPlan.pinned_comment
-                      istSlot =
-                        readyPlan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) }
-                      readyPlan
-                    } else {
-                      scriptPlan
-                    }
-
-                  resultMode =
-                    when {
-                      mode == StudioMode.FROM_LINK -> "link_long"
-                      narratedMode -> "long_narrated"
-                      else -> "long_omni"
-                    }
+                  resultMode = if (narratedMode) "long_narrated" else "long_omni"
 
                   val jobKey =
                     sanitizeJobKey(cleanTopic, effectiveDuration, aspectRatio, resolution, chosenTheme.id)
@@ -734,10 +654,22 @@ fun StudioScreen(
                       continue
                     }
 
-                    statusText =
-                      "Rendering chapter $chNum/${chapters.size} (${formatDurationLabel(effectiveDuration)} total)..."
                     val scene = plan?.scenes?.getOrNull(idx)
                     val prevScene = if (idx > 0) plan?.scenes?.getOrNull(idx - 1) else null
+                    val kfFile = File(jobDir, "kf_${chNum.toString().padStart(2, '0')}.bin")
+                    val keyframe =
+                      resolveKeyframeForScene(
+                        gemini = gemini,
+                        geminiKey = geminiKey,
+                        aspectRatio = aspectRatio,
+                        scene = scene,
+                        cacheFile = kfFile,
+                        statusLabel = "Ch $chNum/${chapters.size}: generating AI keyframe image...",
+                        onStatus = { statusText = it },
+                      )
+
+                    statusText =
+                      "Rendering chapter $chNum/${chapters.size} (${formatDurationLabel(effectiveDuration)} total)..."
                     val chPrompt =
                       if (scene != null && plan != null) {
                         val miniPlan =
@@ -770,6 +702,8 @@ fun StudioScreen(
                         durationSec = chSec,
                         resolution = resolution,
                         aspectRatio = aspectRatio,
+                        startImageBase64 = keyframe?.first,
+                        startImageMimeType = keyframe?.second ?: "image/jpeg",
                       )
                     if (finalInteractionId == null) finalInteractionId = chInteractionId
 
@@ -894,12 +828,18 @@ fun StudioScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text(title.ifBlank { plan.title }, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              modifier = Modifier.horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
               StatusPill(
                 text = "SEO ${seoAudit.score}/100",
                 positive = seoAudit.score >= 80,
               )
               StatusPill(text = "${plan.scenes.size} scenes")
+              if (plan.scenes.any { it.use_image_to_video }) {
+                StatusPill(text = "AI Image→Video", positive = true)
+              }
             }
           }
           Row {
@@ -945,6 +885,13 @@ fun StudioScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
+        if (plan.sound_design_summary.isNotBlank()) {
+          Text(
+            "Sound: ${plan.sound_design_summary}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
 
         AnimatedVisibility(visible = editScriptExpanded) {
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -978,7 +925,15 @@ fun StudioScreen(
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Text("Scene ${index + 1}", style = MaterialTheme.typography.labelLarge)
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text("Scene ${index + 1}", style = MaterialTheme.typography.labelLarge)
+                    if (scene.use_image_to_video) {
+                      StatusPill(text = "AI Image→Video", positive = true)
+                    }
+                  }
                   TextButton(
                     onClick = {
                       scope.launch {
@@ -1022,6 +977,19 @@ fun StudioScreen(
                   enabled = !busy,
                   modifier = Modifier.fillMaxWidth(),
                 )
+                val sceneDirection =
+                  listOfNotNull(
+                    scene.camera_motion.takeIf { it.isNotBlank() }?.let { "Camera: $it" },
+                    scene.sfx_cue.takeIf { it.isNotBlank() }?.let { "SFX: $it" },
+                    scene.music_cue.takeIf { it.isNotBlank() }?.let { "Music: $it" },
+                  ).joinToString(" • ")
+                if (sceneDirection.isNotBlank()) {
+                  Text(
+                    text = sceneDirection,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
               }
             }
           }
@@ -1068,46 +1036,44 @@ fun StudioScreen(
       ) {
         Text("Studio Style & Cloud Options", style = MaterialTheme.typography.titleLarge)
 
-        if (mode != StudioMode.FROM_IMAGE) {
-          Text(
-            "Target Duration: ${formatDurationLabel(effectiveDuration)} ($activeChapterCount ${if (activeChapterCount == 1) "clip" else "chapters"})",
-            style = MaterialTheme.typography.titleSmall,
-          )
-          Slider(
-            value = (effectiveDuration.coerceAtLeast(60) / 60f).coerceIn(1f, 10f),
-            onValueChange = { mins -> duration = (mins.roundToInt().coerceIn(1, 10)) * 60 },
-            valueRange = 1f..10f,
-            steps = 8,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            LONG_DURATION_PRESETS.forEach { presetSec ->
-              FilterChip(
-                selected = effectiveDuration == presetSec,
-                onClick = { duration = presetSec },
-                label = { Text(formatDurationLabel(presetSec)) },
-              )
-            }
+        Text(
+          "Target Duration: ${formatDurationLabel(effectiveDuration)} ($activeChapterCount ${if (activeChapterCount == 1) "clip" else "chapters"})",
+          style = MaterialTheme.typography.titleSmall,
+        )
+        Slider(
+          value = (effectiveDuration.coerceAtLeast(60) / 60f).coerceIn(1f, 10f),
+          onValueChange = { mins -> duration = (mins.roundToInt().coerceIn(1, 10)) * 60 },
+          valueRange = 1f..10f,
+          steps = 8,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          LONG_DURATION_PRESETS.forEach { presetSec ->
+            FilterChip(
+              selected = effectiveDuration == presetSec,
+              onClick = { duration = presetSec },
+              label = { Text(formatDurationLabel(presetSec)) },
+            )
           }
+        }
 
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Auto-Narrated Cloud Script", style = MaterialTheme.typography.titleSmall)
-              Text(
-                "Generates structured script + synced voiceover",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(checked = narratedMode, onCheckedChange = { narratedMode = it })
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Full Autonomous AI Director", style = MaterialTheme.typography.titleSmall)
+            Text(
+              "AI writes script, scenes, SFX, voice & keyframe images (Image→Video)",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
+          Switch(checked = narratedMode, onCheckedChange = { narratedMode = it })
         }
 
         Text("Channel Recipe", style = MaterialTheme.typography.titleSmall)

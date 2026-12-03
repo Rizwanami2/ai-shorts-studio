@@ -186,4 +186,59 @@ class StandaloneStudioTests {
       assertTrue(chapters.all { it in 3..15 })
     }
   }
+
+  @Test
+  fun charonVoicePresetAndAutonomousSfxCameraDirectionsWork() {
+    val autoVoice = ChannelRecipes.VOICE_PRESETS.first { it.id == "auto" }
+    val charon = ChannelRecipes.VOICE_PRESETS.firstOrNull { it.id == "charon" }
+    assertTrue(charon != null)
+    assertEquals("Charon", charon!!.label)
+
+    // Explicit Charon choice wins
+    assertEquals("charon", ChannelRecipes.resolveVoicePreset(charon, "onyx", "adam").id)
+    // Auto defers to AI-recommended voice when present
+    assertEquals("charon", ChannelRecipes.resolveVoicePreset(autoVoice, "charon", "onyx").id)
+    // Falls back to theme recommendation when AI omits a voice pick
+    assertEquals("onyx", ChannelRecipes.resolveVoicePreset(autoVoice, "", "onyx").id)
+
+    val plan =
+      ScriptPlan(
+        hook = "Hidden beneath 400 meters of basalt lies a silent vault.",
+        title = "The Vault Under Basalt",
+        description = "Autonomous AI investigation of a forgotten underground vault.",
+        hashtags = listOf("History", "Mystery", "Shorts"),
+        video_prompt = "Subterranean stone vault illuminated by warm lanterns",
+        sound_design_summary = "Calm documentary authority over deep sub-bass drone and stone echoes",
+        recommended_voice_id = "charon",
+        scenes =
+          listOf(
+            ScenePlan(
+              narration = "For centuries, nobody realized what the carved seal protected.",
+              visual_prompt = "Ancient carved stone seal in flickering torchlight",
+              caption_text = "Sealed for centuries",
+              sfx_cue = "low stone rumble and crackle of wooden torch",
+              music_cue = "minimalist cello pulse fading in",
+              camera_motion = "slow macro push-in",
+              use_image_to_video = true,
+              image_prompt = "Photorealistic close-up of an ancient weathered carved basalt seal",
+            ),
+          ),
+      )
+
+    val prompt =
+      GeminiRestClient.buildNarratedOmniPrompt(
+        plan = plan,
+        language = "en",
+        durationSec = 10,
+        style = "cinematic",
+        aspectRatio = "9:16",
+        theme = ChannelRecipes.VISUAL_THEMES.first { it.id == "torchlight" },
+        voice = charon,
+      )
+    assertTrue(prompt.contains("Charon"))
+    assertTrue(prompt.contains("low stone rumble and crackle of wooden torch"))
+    assertTrue(prompt.contains("slow macro push-in"))
+    assertTrue(prompt.contains("minimalist cello pulse fading in"))
+    assertTrue(prompt.contains("deep sub-bass drone"))
+  }
 }

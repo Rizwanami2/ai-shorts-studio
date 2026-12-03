@@ -15,7 +15,7 @@ object ChannelRecipes {
         id = "blueprint",
         label = "Blueprint Cyan",
         paletteDesc = "deep navy blueprint aesthetics, glowing cyan schematic light, aged brass accents",
-        recommendedVoiceId = "blend",
+        recommendedVoiceId = "charon",
         accentHex = 0xFF4BD7FF.toInt(),
         accentSecondaryHex = 0xFFEBC35F.toInt(),
         tintBgHex = 0xFF06101A.toInt(),
@@ -33,7 +33,7 @@ object ChannelRecipes {
         id = "telegraph",
         label = "Telegraph Noir",
         paletteDesc = "stormy ocean noir atmosphere, cold steel blue contrast, dramatic crimson alert glints",
-        recommendedVoiceId = "onyx",
+        recommendedVoiceId = "charon",
         accentHex = 0xFFAAD2EB.toInt(),
         accentSecondaryHex = 0xFFDC4444.toInt(),
         tintBgHex = 0xFF0A1016.toInt(),
@@ -71,8 +71,13 @@ object ChannelRecipes {
     listOf(
       VoicePreset(
         id = "auto",
-        label = "Auto-Match",
-        promptCue = "deep engaging baritone documentary narrator matching the visual mood",
+        label = "Auto (AI Picks)",
+        promptCue = "deep engaging documentary narrator timbre matched dynamically to the script and visual atmosphere",
+      ),
+      VoicePreset(
+        id = "charon",
+        label = "Charon",
+        promptCue = "Gemini Charon studio voice — deep, calm, authoritative, and informative narrator with crisp articulation and balanced pacing",
       ),
       VoicePreset(
         id = "onyx",
@@ -95,6 +100,28 @@ object ChannelRecipes {
         promptCue = "fast-paced energetic high-retention mystery narrator",
       ),
     )
+
+  fun resolveVoicePreset(
+    selectedVoice: VoicePreset,
+    planRecommendedVoiceId: String?,
+    themeRecommendedVoiceId: String?,
+  ): VoicePreset {
+    if (selectedVoice.id != "auto") return selectedVoice
+    val aiPick =
+      planRecommendedVoiceId
+        ?.trim()
+        ?.lowercase()
+        ?.takeIf { it.isNotEmpty() && it != "auto" }
+        ?.let { id -> VOICE_PRESETS.firstOrNull { it.id == id } }
+    if (aiPick != null) return aiPick
+    val themePick =
+      themeRecommendedVoiceId
+        ?.trim()
+        ?.lowercase()
+        ?.takeIf { it.isNotEmpty() && it != "auto" }
+        ?.let { id -> VOICE_PRESETS.firstOrNull { it.id == id } }
+    return themePick ?: VOICE_PRESETS.first { it.id == "charon" }
+  }
 
   val QUICK_TOPIC_CHIPS: List<String> =
     listOf(

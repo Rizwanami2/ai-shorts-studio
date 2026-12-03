@@ -75,14 +75,26 @@ class AiTextClient(
         "video_prompt": "vivid $aspectRatio visual direction matching the theme with zero screen watermarks",
         "facebook_caption": "engaging Facebook Reels/Video caption ending with a theory question",
         "pinned_comment": "A/B choice pinned comment to spark replies",
+        "sound_design_summary": "cohesive voice pace, music instrumentation, and ambient soundscape direction",
+        "recommended_voice_id": "charon|onyx|baritone|blend|adam (pick charon for calm informative/documentary/mystery authority)",
+        "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
         "scenes": [
           {
             "narration": "1 short spoken sentence (~3-4 seconds)",
             "visual_prompt": "vivid $aspectRatio scene visual description matching theme aesthetics",
-            "caption_text": "max 5 words on-screen caption"
+            "caption_text": "max 5 words on-screen caption",
+            "sfx_cue": "specific sound effects synced to the visuals (e.g. heavy iron hatch slam, Geiger counter clicks)",
+            "music_cue": "mood and instrumentation shift for this scene",
+            "camera_motion": "lens choice and camera movement (e.g. slow dolly push-in, low-angle orbital sweep)",
+            "use_image_to_video": false,
+            "image_prompt": "vivid still frame description with zero text overlays when use_image_to_video is true, else empty string"
           }
         ]
       }
+      Guidance for autonomous creative direction:
+      - recommended_voice_id: choose the best fit from "charon", "onyx", "baritone", "blend", "adam" (use "charon" for calm informative, documentary, or mystery authority).
+      - recommended_theme_id: choose the best fit from "blueprint", "torchlight", "telegraph", "crimson", "sonar", "copper".
+      - use_image_to_video: set true for scenes where generating a detailed hero still keyframe first and animating it via Image-to-Video improves subject clarity or consistency; when true, write a vivid still-frame image_prompt with zero text overlays.
       """.trimIndent()
 
     val rawJson = requestJson(prompt)
@@ -90,17 +102,13 @@ class AiTextClient(
     require(parsed.scenes.isNotEmpty() || parsed.title.isNotBlank()) {
       "AI returned an incomplete script plan."
     }
-    return parsed.copy(
-      recommended_ist_slot =
-        parsed.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) },
-      pinned_comment =
-        parsed.pinned_comment.ifBlank {
-          "What's your theory on $topic? A) Hidden real history B) Unexplained myth"
-        },
-      facebook_caption =
-        parsed.facebook_caption.ifBlank {
-          "${parsed.title.replace("#Shorts", "", ignoreCase = true).trim()} — What do you think?"
-        },
+    return normalizeScriptPlan(
+      plan = parsed,
+      scenes = parsed.scenes.mapIndexed { idx, scene -> normalizeScene(scene, idx + 1, topic) },
+      aspectRatio = aspectRatio,
+      theme = theme,
+      defaultPinned = "What's your theory on $topic? A) Hidden real history B) Unexplained myth",
+      defaultFacebook = "${parsed.title.replace("#Shorts", "", ignoreCase = true).trim()} — What do you think?",
     )
   }
 
@@ -183,14 +191,23 @@ class AiTextClient(
             "video_prompt": "vivid $aspectRatio overall visual art direction with zero watermarks",
             "facebook_caption": "engaging caption ending with a question",
             "pinned_comment": "A/B choice pinned comment to spark replies",
+            "sound_design_summary": "cohesive voice pace, music instrumentation, and ambient soundscape direction across chapters",
+            "recommended_voice_id": "charon|onyx|baritone|blend|adam (pick charon for calm informative/documentary/mystery authority)",
+            "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
             "scenes": [
               {
                 "narration": "clear 2-3 sentence spoken voiceover (~35 words) timed to chapter duration",
                 "visual_prompt": "vivid $aspectRatio cinematic scene description continuous with previous chapter",
-                "caption_text": "max 5 words chapter beat caption"
+                "caption_text": "max 5 words chapter beat caption",
+                "sfx_cue": "specific sound effects synced to chapter visuals",
+                "music_cue": "mood and instrumentation shift for this chapter",
+                "camera_motion": "lens choice and camera movement",
+                "use_image_to_video": false,
+                "image_prompt": "vivid still frame description with zero text overlays when use_image_to_video is true, else empty string"
               }
             ]
           }
+          Choose recommended_voice_id from "charon", "onyx", "baritone", "blend", "adam" (use "charon" for calm informative/documentary/mystery authority) and recommended_theme_id from "blueprint", "torchlight", "telegraph", "crimson", "sonar", "copper". Set use_image_to_video true for chapters where a detailed hero still keyframe animated via Image-to-Video improves subject clarity/consistency, and supply image_prompt with zero text overlays.
           Produce EXACTLY $count objects inside "scenes".
           """.trimIndent()
         val raw = requestJson(firstPrompt)
@@ -206,6 +223,10 @@ class AiTextClient(
           allScenes.takeLast(3).mapIndexed { idx, s ->
             "Ch${startNum - minOf(3, allScenes.size) + idx}: ${s.narration}"
           }.joinToString("\n")
+        val soundDirection =
+          basePlan?.sound_design_summary?.takeIf { !it.isNullOrBlank() }?.let {
+            "Overall sound design direction: $it"
+          }.orEmpty()
         val nextPrompt =
           """
           Continue the $formatLabel titled "${basePlan?.title.orEmpty().ifBlank { topic }}" about: $topic
@@ -215,6 +236,7 @@ class AiTextClient(
           Language: $language
           Tone/Style: $style
           $themeLine
+          $soundDirection
 
           Recent narrative context:
           $prevTail
@@ -225,10 +247,16 @@ class AiTextClient(
               {
                 "narration": "clear 2-3 sentence spoken voiceover (~35 words) continuing seamlessly",
                 "visual_prompt": "vivid $aspectRatio cinematic visual description matching earlier style",
-                "caption_text": "max 5 words chapter beat caption"
+                "caption_text": "max 5 words chapter beat caption",
+                "sfx_cue": "specific sound effects synced to chapter visuals",
+                "music_cue": "mood and instrumentation shift for this chapter",
+                "camera_motion": "lens choice and camera movement",
+                "use_image_to_video": false,
+                "image_prompt": "vivid still frame description with zero text overlays when use_image_to_video is true, else empty string"
               }
             ]
           }
+          Set use_image_to_video true for chapters where a detailed hero still keyframe animated via Image-to-Video improves subject clarity/consistency, and populate image_prompt with zero text overlays.
           Produce EXACTLY $count objects inside "scenes".
           """.trimIndent()
         val raw = requestJson(nextPrompt)
@@ -246,18 +274,13 @@ class AiTextClient(
         description = "Explore the story of $topic.",
         video_prompt = "Create an engaging $aspectRatio video about $topic.",
       )
-    return plan.copy(
-      recommended_ist_slot =
-        plan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) },
-      pinned_comment =
-        plan.pinned_comment.ifBlank {
-          "Which chapter of $topic surprised you most? Reply below!"
-        },
-      facebook_caption =
-        plan.facebook_caption.ifBlank {
-          "${plan.title.trim()} — Which part stood out most?"
-        },
+    return normalizeScriptPlan(
+      plan = plan,
       scenes = allScenes,
+      aspectRatio = aspectRatio,
+      theme = theme,
+      defaultPinned = "Which chapter of $topic surprised you most? Reply below!",
+      defaultFacebook = "${plan.title.trim()} — Which part stood out most?",
     )
   }
 
@@ -267,19 +290,99 @@ class AiTextClient(
     startChapterNum: Int,
     topic: String,
   ): List<ScenePlan> {
-    if (scenes.size >= expectedCount) return scenes.take(expectedCount)
-    val padded = scenes.toMutableList()
-    while (padded.size < expectedCount) {
-      val chNum = startChapterNum + padded.size
-      padded.add(
+    val normalized =
+      scenes.take(expectedCount).mapIndexed { idx, scene ->
+        normalizeScene(scene, startChapterNum + idx, topic)
+      }.toMutableList()
+    while (normalized.size < expectedCount) {
+      val chNum = startChapterNum + normalized.size
+      normalized.add(
         ScenePlan(
           narration = "Chapter $chNum explores a deeper perspective on $topic with crisp visual storytelling.",
           visual_prompt = "Cinematic atmospheric shot continuing chapter $chNum on $topic, rich lighting, zero text watermarks",
           caption_text = "Chapter $chNum",
+          sfx_cue = "Subtle atmospheric transition swell and crisp environmental foley",
+          music_cue = "Steady cinematic underscore maintaining narrative momentum",
+          camera_motion = "Smooth slow dolly push-in",
         ),
       )
     }
-    return padded
+    return normalized
+  }
+
+  private fun normalizeScene(
+    scene: ScenePlan,
+    sceneNumber: Int,
+    topic: String,
+  ): ScenePlan {
+    val sfx =
+      scene.sfx_cue.takeIf { !it.isNullOrBlank() }
+        ?: "Subtle atmospheric transition swell and crisp environmental foley"
+    val music =
+      scene.music_cue.takeIf { !it.isNullOrBlank() }
+        ?: "Low cinematic underscore matching scene tension"
+    val camera =
+      scene.camera_motion.takeIf { !it.isNullOrBlank() }
+        ?: "Smooth slow cinematic push-in"
+    val useI2V = scene.use_image_to_video
+    val imgPrompt =
+      if (useI2V && scene.image_prompt.isNullOrBlank()) {
+        val base = scene.visual_prompt.takeIf { !it.isNullOrBlank() } ?: "Scene $sceneNumber on $topic"
+        "$base, ultra-clean photorealistic hero keyframe, zero text overlays"
+      } else {
+        scene.image_prompt.takeIf { !it.isNullOrBlank() }.orEmpty()
+      }
+    return scene.copy(
+      sfx_cue = sfx,
+      music_cue = music,
+      camera_motion = camera,
+      use_image_to_video = useI2V,
+      image_prompt = imgPrompt,
+    )
+  }
+
+  private fun normalizeScriptPlan(
+    plan: ScriptPlan,
+    scenes: List<ScenePlan>,
+    aspectRatio: String,
+    theme: VisualThemePreset?,
+    defaultPinned: String,
+    defaultFacebook: String,
+  ): ScriptPlan {
+    val validVoices = setOf("charon", "onyx", "baritone", "blend", "adam")
+    val validThemes = setOf("blueprint", "torchlight", "telegraph", "crimson", "sonar", "copper")
+    val pickedTheme =
+      plan.recommended_theme_id
+        .takeIf { !it.isNullOrBlank() }
+        ?.trim()
+        ?.lowercase()
+        ?.takeIf { it in validThemes }
+        ?: theme?.id
+        ?: "blueprint"
+    val pickedVoice =
+      plan.recommended_voice_id
+        .takeIf { !it.isNullOrBlank() }
+        ?.trim()
+        ?.lowercase()
+        ?.takeIf { it in validVoices }
+        ?: theme?.recommendedVoiceId?.takeIf { it in validVoices }
+        ?: "charon"
+    val soundSummary =
+      plan.sound_design_summary.takeIf { !it.isNullOrBlank() }
+        ?: "Clear studio narration paced cleanly over atmospheric underscore and crisp timed SFX."
+    return plan.copy(
+      recommended_ist_slot =
+        plan.recommended_ist_slot.takeIf { !it.isNullOrBlank() }
+          ?: ChannelRecipes.recommendedIstSlot(aspectRatio),
+      pinned_comment =
+        plan.pinned_comment.takeIf { !it.isNullOrBlank() } ?: defaultPinned,
+      facebook_caption =
+        plan.facebook_caption.takeIf { !it.isNullOrBlank() } ?: defaultFacebook,
+      sound_design_summary = soundSummary,
+      recommended_voice_id = pickedVoice,
+      recommended_theme_id = pickedTheme,
+      scenes = scenes,
+    )
   }
 
   suspend fun regenerateSingleScene(
@@ -300,10 +403,17 @@ class AiTextClient(
       {
         "narration": "1 short spoken sentence (~3-4 seconds)",
         "visual_prompt": "vivid vertical 9:16 scene visual description",
-        "caption_text": "max 6 words on-screen caption"
+        "caption_text": "max 6 words on-screen caption",
+        "sfx_cue": "specific sound effects synced to the visuals",
+        "music_cue": "mood and instrumentation shift for this scene",
+        "camera_motion": "lens choice and camera movement",
+        "use_image_to_video": false,
+        "image_prompt": "vivid still frame description with zero text overlays when use_image_to_video is true, else empty string"
       }
+      Set use_image_to_video true if generating a detailed hero still keyframe first and animating it via Image-to-Video improves subject clarity/consistency; when true, include a vivid image_prompt with zero text overlays.
       """.trimIndent()
-    return gson.fromJson(requestJson(prompt), ScenePlan::class.java)
+    val parsed = gson.fromJson(requestJson(prompt), ScenePlan::class.java)
+    return normalizeScene(parsed, sceneIndex + 1, topic)
   }
 
   suspend fun boostSeoMetadata(

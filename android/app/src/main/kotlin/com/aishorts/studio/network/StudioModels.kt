@@ -32,6 +32,11 @@ data class ScenePlan(
   val narration: String,
   val visual_prompt: String,
   val caption_text: String,
+  val sfx_cue: String = "",
+  val music_cue: String = "",
+  val camera_motion: String = "",
+  val use_image_to_video: Boolean = false,
+  val image_prompt: String = "",
 )
 
 data class ScriptPlan(
@@ -44,6 +49,9 @@ data class ScriptPlan(
   val facebook_caption: String = "",
   val pinned_comment: String = "",
   val recommended_ist_slot: String = "",
+  val sound_design_summary: String = "",
+  val recommended_voice_id: String = "",
+  val recommended_theme_id: String = "",
 )
 
 data class VideoItem(

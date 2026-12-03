@@ -29,6 +29,7 @@ class GeminiRestClient {
   companion object {
     const val MODEL_SCRIPT = "gemini-4-hydrogen"
     const val MODEL_VIDEO = "gemini-omni-1.2-flash"
+    const val MODEL_IMAGE = "gemini-nano-banana-2.1"
     const val MAX_SINGLE_CLIP_SECONDS = 15
     const val MAX_LONG_VIDEO_SECONDS = 600
 
@@ -70,21 +71,52 @@ class GeminiRestClient {
         else "vertical 9:16 YouTube Short & Reel"
       val themeCue = theme?.let { "Visual palette: ${it.paletteDesc}." }.orEmpty()
       val voiceCue = voice?.let { "Narrator voice: ${it.promptCue}." }.orEmpty()
+      val soundDesignCue =
+        plan.sound_design_summary.trim().takeIf { it.isNotEmpty() }?.let { "Sound design: $it." }.orEmpty()
       val safetyCue =
-        "Place clean short captions inside safe screen zones, keep zero external source watermarks, and mix subtle dark ambient music cleanly under clear voiceover."
+        "Place clean short captions inside safe screen zones, keep zero external source watermarks, and mix clear studio narration cleanly over crisp timed SFX and an atmospheric underscore."
 
       if (scenes.isEmpty()) {
-        return "$formatDesc ($style). ${plan.video_prompt} $themeCue $voiceCue $safetyCue".trim()
+        return listOf(
+          "$formatDesc ($style).",
+          plan.video_prompt.trim(),
+          themeCue,
+          voiceCue,
+          soundDesignCue,
+          safetyCue,
+        ).filter { it.isNotBlank() }.joinToString(" ")
       }
       val step = maxOf(1, durationSec / scenes.size)
       val timeline =
         scenes.mapIndexed { idx, scene ->
           val start = idx * step
           val end = if (idx == scenes.lastIndex) durationSec else (idx + 1) * step
-          "[${start}-${end}s] Visual: ${scene.visual_prompt}. Spoken narration ($language): \"${scene.narration}\". Caption: \"${scene.caption_text}\"."
+          val parts =
+            mutableListOf(
+              "[${start}-${end}s] Visual: ${scene.visual_prompt}.",
+            )
+          scene.camera_motion.trim().takeIf { it.isNotEmpty() }?.let {
+            parts.add("Camera motion: $it.")
+          }
+          parts.add("Spoken narration ($language): \"${scene.narration}\".")
+          scene.sfx_cue.trim().takeIf { it.isNotEmpty() }?.let {
+            parts.add("Sound design / SFX: $it.")
+          }
+          scene.music_cue.trim().takeIf { it.isNotEmpty() }?.let {
+            parts.add("Music cue: $it.")
+          }
+          parts.add("Caption: \"${scene.caption_text}\".")
+          parts.joinToString(" ")
         }.joinToString(" ")
-      return "Create a $durationSec-second $formatDesc ($style style, spoken language: $language). " +
-        "$themeCue $voiceCue Opening hook: \"${plan.hook}\". $timeline $safetyCue"
+      return listOf(
+        "Create a $durationSec-second $formatDesc ($style style, spoken language: $language).",
+        themeCue,
+        voiceCue,
+        soundDesignCue,
+        "Opening hook: \"${plan.hook}\".",
+        timeline,
+        safetyCue,
+      ).filter { it.isNotBlank() }.joinToString(" ")
     }
 
     internal fun extractContentFromInteraction(
@@ -269,6 +301,7 @@ class GeminiRestClient {
     aspectRatio: String = "9:16",
     startImageBase64: String? = null,
     endImageBase64: String? = null,
+    startImageMimeType: String = "image/jpeg",
   ): Pair<ByteArray, String?> =
     withContext(Dispatchers.IO) {
       val cleanRatio = if (aspectRatio == "16:9") "16:9" else "9:16"
@@ -290,7 +323,7 @@ class GeminiRestClient {
             put(
               "input",
               JSONArray().apply {
-                put(imagePart(cleanStart))
+                put(imagePart(cleanStart, startImageMimeType))
                 put(imagePart(cleanEnd))
                 put(JSONObject().put("type", "text").put("text", text))
               },
@@ -298,16 +331,17 @@ class GeminiRestClient {
           } else if (!cleanStart.isNullOrEmpty()) {
             val text =
               if (basePrompt.contains("starting frame", ignoreCase = true) ||
-                basePrompt.contains("first frame", ignoreCase = true)
+                basePrompt.contains("first frame", ignoreCase = true) ||
+                basePrompt.contains("reference keyframe", ignoreCase = true)
               ) {
                 basePrompt
               } else {
-                "$basePrompt. Use this image as the starting frame."
+                "$basePrompt. Use this image as the starting reference keyframe and bring it to life cleanly with matching motion, lighting continuity, and synced audio."
               }
             put(
               "input",
               JSONArray().apply {
-                put(imagePart(cleanStart))
+                put(imagePart(cleanStart, startImageMimeType))
                 put(JSONObject().put("type", "text").put("text", text))
               },
             )
@@ -395,22 +429,57 @@ class GeminiRestClient {
       bytes to newId
     }
 
-  private fun imagePart(cleanBase64: String): JSONObject =
+  suspend fun generateKeyframeImage(
+    apiKey: String,
+    prompt: String,
+    aspectRatio: String = "9:16",
+  ): Pair<ByteArray, String> =
+    withContext(Dispatchers.IO) {
+      val cleanRatio = if (aspectRatio == "16:9") "16:9" else "9:16"
+      val payload =
+        JSONObject().apply {
+          put("model", MODEL_IMAGE)
+          put(
+            "input",
+            "${prompt.trim()}. Ultra-clean photorealistic cinematic frame, zero text overlays, zero watermarks.",
+          )
+          put(
+            "response_format",
+            JSONObject().apply {
+              put("type", "image")
+              put("aspect_ratio", cleanRatio)
+              put("image_size", "1K")
+            },
+          )
+        }
+
+      val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = API_V1BETA)
+      val part =
+        extractContentFromInteraction(interaction, "image")
+          ?: interaction.optJSONObject("output_image")
+          ?: error("Gemini image model did not return image data.")
+      val bytes = resolveMediaBytes(apiKey, part)
+      val mimeType = part.optString("mime_type").ifBlank { "image/png" }
+      bytes to mimeType
+    }
+
+  private fun imagePart(cleanBase64: String, mimeType: String = "image/jpeg"): JSONObject =
     JSONObject()
       .put("type", "image")
       .put("data", cleanBase64)
-      .put("mime_type", "image/jpeg")
+      .put("mime_type", mimeType)
 
   private suspend fun createAndAwaitInteraction(
     apiKey: String,
     payload: JSONObject,
+    endpointBase: String = API_V1,
   ): JSONObject {
     val cleanKey = apiKey.trim()
     require(cleanKey.isNotEmpty()) { "Gemini API Key is not set. Add it in Settings." }
 
     val req =
       Request.Builder()
-        .url("$API_V1/interactions")
+        .url("$endpointBase/interactions")
         .header("x-goog-api-key", cleanKey)
         .header("Api-Revision", REVISION_HEADER)
         .post(payload.toString().toRequestBody(jsonMedia))
@@ -431,7 +500,7 @@ class GeminiRestClient {
       delay(4000L)
       val pollReq =
         Request.Builder()
-          .url("$API_V1/interactions/$id")
+          .url("$endpointBase/interactions/$id")
           .header("x-goog-api-key", cleanKey)
           .header("Api-Revision", REVISION_HEADER)
           .get()
