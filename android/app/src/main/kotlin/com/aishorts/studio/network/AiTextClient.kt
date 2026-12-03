@@ -446,7 +446,15 @@ class AiTextClient(
     val thumbPrompt =
       plan.thumbnail_prompt.takeIf { !it.isNullOrBlank() }
         ?: "Dramatic high-contrast YouTube thumbnail focal artwork for ${plan.title.ifBlank { "this story" }}, crisp rim lighting, zero text overlays"
+    val chapters = GeminiRestClient.computeChapterDurations(targetDurationSec)
+    val enrichedDescription =
+      appendChapterTimestampsIfNeeded(
+        description = plan.description.ifBlank { "Explore the full story." },
+        chapterDurations = chapters,
+        scenes = scenes,
+      )
     return plan.copy(
+      description = enrichedDescription,
       recommended_ist_slot =
         plan.recommended_ist_slot.takeIf { !it.isNullOrBlank() }
           ?: ChannelRecipes.recommendedIstSlot(aspectRatio),
@@ -787,6 +795,37 @@ class AiTextClient(
           pacingTier = tier,
         )
       }
+    }
+
+    fun formatChapterTimestamps(
+      chapterDurations: List<Int>,
+      scenes: List<ScenePlan>,
+    ): String {
+      if (chapterDurations.size <= 1 || scenes.isEmpty()) return ""
+      var elapsed = 0
+      val lines = mutableListOf<String>()
+      for (i in chapterDurations.indices) {
+        val mins = elapsed / 60
+        val secs = elapsed % 60
+        val stamp = String.format("%02d:%02d", mins, secs)
+        val label =
+          scenes.getOrNull(i)?.caption_text?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Chapter ${i + 1}"
+        lines.add("$stamp $label")
+        elapsed += chapterDurations[i]
+      }
+      return "Chapters:\n${lines.joinToString("\n")}"
+    }
+
+    fun appendChapterTimestampsIfNeeded(
+      description: String,
+      chapterDurations: List<Int>,
+      scenes: List<ScenePlan>,
+    ): String {
+      val clean = description.trim()
+      if (chapterDurations.size <= 1 || clean.contains("00:00")) return clean
+      val block = formatChapterTimestamps(chapterDurations, scenes)
+      return if (block.isBlank()) clean else listOf(clean, block).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
     fun extractJsonBlock(raw: String): String {

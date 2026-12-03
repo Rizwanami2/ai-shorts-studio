@@ -1,7 +1,11 @@
 package com.aishorts.studio.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.util.Base64
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
@@ -25,9 +29,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
@@ -50,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,30 +70,28 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.aishorts.studio.data.AppPreferences
 import com.aishorts.studio.data.ChannelRecipes
 import com.aishorts.studio.data.LocalShortsStore
 import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.GeminiRestClient
-import com.aishorts.studio.network.ScenePlan
+import com.aishorts.studio.network.QueuedTopic
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.VideoItem
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.service.AutopilotJobService
+import com.aishorts.studio.service.RenderRequest
+import com.aishorts.studio.service.RenderStateBus
+import com.aishorts.studio.service.VideoRenderService
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
-import com.aishorts.studio.util.CoverGenerator
 import com.aishorts.studio.util.MediaHelper
-import com.aishorts.studio.util.VideoUtil
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.util.UUID
-import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
 internal val LONG_DURATION_PRESETS = listOf(15, 30, 60, 120, 300, 480, 600)
@@ -106,76 +111,6 @@ internal fun cycleDurationPreset(currentSeconds: Int): Int {
   else LONG_DURATION_PRESETS.first()
 }
 
-private fun sanitizeJobKey(topic: String, durationSec: Int, ratio: String, resolution: String, themeId: String): String {
-  val slug = topic.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32).ifBlank { "video" }
-  return "${slug}_${durationSec}s_${ratio.replace(":", "x")}_${resolution}_${themeId}"
-}
-
-private fun inferImageMimeType(bytes: ByteArray): String =
-  when {
-    bytes.size >= 4 &&
-      bytes[0] == 0x89.toByte() &&
-      bytes[1] == 0x50.toByte() &&
-      bytes[2] == 0x4E.toByte() &&
-      bytes[3] == 0x47.toByte() -> "image/png"
-    bytes.size >= 12 &&
-      bytes[0] == 'R'.code.toByte() &&
-      bytes[1] == 'I'.code.toByte() &&
-      bytes[2] == 'F'.code.toByte() &&
-      bytes[3] == 'F'.code.toByte() &&
-      bytes[8] == 'W'.code.toByte() &&
-      bytes[9] == 'E'.code.toByte() &&
-      bytes[10] == 'B'.code.toByte() &&
-      bytes[11] == 'P'.code.toByte() -> "image/webp"
-    else -> "image/jpeg"
-  }
-
-private suspend fun resolveKeyframeForScene(
-  gemini: GeminiRestClient,
-  geminiKey: String,
-  aspectRatio: String,
-  scene: ScenePlan?,
-  cacheFile: File?,
-  statusLabel: String,
-  onStatus: (String) -> Unit,
-): Pair<String, String>? {
-  if (scene == null || !scene.use_image_to_video) return null
-  val keyframePrompt = scene.image_prompt.ifBlank { scene.visual_prompt }.trim()
-  if (keyframePrompt.isBlank()) return null
-
-  if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 256L) {
-    val cachedBytes = withContext(Dispatchers.IO) { cacheFile.readBytes() }
-    return Base64.encodeToString(cachedBytes, Base64.NO_WRAP) to inferImageMimeType(cachedBytes)
-  }
-
-  onStatus(statusLabel)
-  val generated =
-    runCatching {
-      gemini.generateKeyframeImage(
-        apiKey = geminiKey,
-        prompt = keyframePrompt,
-        aspectRatio = aspectRatio,
-      )
-    }.onFailure { err ->
-      if (err is CancellationException) throw err
-    }.getOrNull() ?: return null
-
-  val (bytes, mimeType) = generated
-  if (bytes.isEmpty()) return null
-  if (cacheFile != null) {
-    withContext(Dispatchers.IO) {
-      val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-      tmp.writeBytes(bytes)
-      if (cacheFile.exists()) cacheFile.delete()
-      if (!tmp.renameTo(cacheFile)) {
-        tmp.copyTo(cacheFile, overwrite = true)
-        tmp.delete()
-      }
-    }
-  }
-  return Base64.encodeToString(bytes, Base64.NO_WRAP) to mimeType.ifBlank { "image/jpeg" }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioScreen(
@@ -191,24 +126,38 @@ fun StudioScreen(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val renderState by RenderStateBus.state.collectAsState()
 
   var narratedMode by remember { mutableStateOf(true) }
-  var aspectRatio by remember { mutableStateOf("9:16") }
-  var duration by remember { mutableIntStateOf(15) }
-  var resolution by remember { mutableStateOf("1080p") }
+  var useLockedTts by remember { mutableStateOf(preferences.isLockedTtsVoiceEnabled()) }
+  var aspectRatio by remember { mutableStateOf(preferences.getStudioAspectRatio()) }
+  var duration by remember { mutableIntStateOf(preferences.getStudioDurationSec()) }
+  var resolution by remember { mutableStateOf(preferences.getStudioResolution()) }
 
-  var selectedRecipe by remember { mutableStateOf(ChannelRecipes.PRESETS.first()) }
+  var selectedRecipe by remember {
+    mutableStateOf(
+      ChannelRecipes.PRESETS.firstOrNull { it.id == preferences.getStudioRecipeId() }
+        ?: ChannelRecipes.PRESETS.first()
+    )
+  }
   var autoRotateTheme by remember { mutableStateOf(preferences.isAutoRotateTheme()) }
   var selectedTheme by remember {
     mutableStateOf(
       ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
     )
   }
-  var selectedVoice by remember { mutableStateOf(ChannelRecipes.VOICE_PRESETS.first()) }
-  var language by remember { mutableStateOf("en") }
-  var style by remember { mutableStateOf("cinematic") }
-  var autoUploadToYouTube by remember { mutableStateOf(false) }
-  var autoUploadPrivacy by remember { mutableStateOf("private") }
+  var selectedVoice by remember {
+    mutableStateOf(
+      ChannelRecipes.VOICE_PRESETS.firstOrNull { it.id == preferences.getStudioVoiceId() }
+        ?: ChannelRecipes.VOICE_PRESETS.first()
+    )
+  }
+  var language by remember { mutableStateOf(preferences.getStudioLanguage()) }
+  var style by remember { mutableStateOf(preferences.getStudioStyle()) }
+  var autoUploadToYouTube by remember { mutableStateOf(preferences.isAutoUploadEnabled()) }
+  var autoUploadPrivacy by remember { mutableStateOf(preferences.getAutoUploadPrivacy()) }
+  var topicQueue by remember { mutableStateOf(preferences.getTopicQueue()) }
+  var dailyAutopilotEnabled by remember { mutableStateOf(preferences.isDailyAutopilotEnabled()) }
 
   var topic by remember { mutableStateOf("") }
   var title by remember { mutableStateOf("") }
@@ -224,23 +173,67 @@ fun StudioScreen(
   var studioUploadTitle by remember { mutableStateOf("") }
   var studioUploadDesc by remember { mutableStateOf("") }
   var studioUploadTagsText by remember { mutableStateOf("") }
-  var studioUploadPrivacy by remember { mutableStateOf("private") }
+  var studioUploadPrivacy by remember { mutableStateOf(autoUploadPrivacy) }
   var isUploadingFromStudio by remember { mutableStateOf(false) }
 
   var isWritingScript by remember { mutableStateOf(false) }
   var regeneratingSceneIdx by remember { mutableIntStateOf(-1) }
   var isBoostingSeo by remember { mutableStateOf(false) }
-  var isGenerating by remember { mutableStateOf(false) }
-  var activeGenerationJob by remember { mutableStateOf<Job?>(null) }
-  var progress by remember { mutableIntStateOf(0) }
+  val isGenerating = renderState.isRunning
   var statusText by remember { mutableStateOf("") }
   var isError by remember { mutableStateOf(false) }
-  var generatedVideo by remember { mutableStateOf<VideoItem?>(null) }
+  var generatedVideo by remember { mutableStateOf(renderState.completedVideo) }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+  fun requestNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val granted =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+  }
+
+  LaunchedEffect(renderState.statusText, renderState.isRunning, renderState.isError) {
+    if (renderState.statusText.isNotBlank()) {
+      statusText = renderState.statusText
+      isError = renderState.isError
+    }
+  }
+
+  LaunchedEffect(renderState.completedVideo?.id) {
+    renderState.completedVideo?.let { done ->
+      generatedVideo = done
+      title = done.title
+      description = done.description
+      hashtagsText = done.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" }
+      topicQueue = preferences.getTopicQueue()
+    }
+  }
+
+  LaunchedEffect(renderState.latestPlan) {
+    renderState.latestPlan?.let { p ->
+      scriptPlan = p
+      scriptPlanDurationSec =
+        p.target_duration_seconds.takeIf { it > 0 }
+          ?: duration.coerceIn(15, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
+      scriptPlanTopic = topic.trim().ifEmpty { renderState.activeTopic }
+      if (title.isBlank()) title = p.title
+      if (description.isBlank()) description = p.description
+      if (hashtagsText.isBlank()) {
+        hashtagsText = p.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" }
+      }
+    }
+  }
 
   LaunchedEffect(initialTopic) {
     if (!initialTopic.isNullOrBlank()) {
       topic = initialTopic
-      statusText = "Topic loaded! Tap Write Script or Generate."
+      statusText = "Topic loaded! Tap Write Script, + Queue, or Generate."
       isError = false
       onTopicConsumed()
     }
@@ -258,6 +251,7 @@ fun StudioScreen(
       regeneratingSceneIdx >= 0
   val effectiveDuration = duration.coerceIn(15, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
   val activeChapterCount = GeminiRestClient.computeChapterDurations(effectiveDuration).size
+  val progress = renderState.progress
 
   LaunchedEffect(effectiveDuration) {
     val cleanTopic = topic.trim()
@@ -409,13 +403,19 @@ fun StudioScreen(
         FilterChip(
           selected = true,
           enabled = !busy,
-          onClick = { aspectRatio = if (aspectRatio == "9:16") "16:9" else "9:16" },
+          onClick = {
+            aspectRatio = if (aspectRatio == "9:16") "16:9" else "9:16"
+            preferences.setStudioAspectRatio(aspectRatio)
+          },
           label = { Text(aspectRatio) },
         )
         FilterChip(
           selected = effectiveDuration > GeminiRestClient.MAX_SINGLE_CLIP_SECONDS,
           enabled = !busy,
-          onClick = { duration = cycleDurationPreset(effectiveDuration) },
+          onClick = {
+            duration = cycleDurationPreset(effectiveDuration)
+            preferences.setStudioDurationSec(duration)
+          },
           label = {
             Text(
               if (activeChapterCount > 1) "${formatDurationLabel(effectiveDuration)} (${activeChapterCount}ch)"
@@ -426,7 +426,10 @@ fun StudioScreen(
         FilterChip(
           selected = false,
           enabled = !busy,
-          onClick = { resolution = if (resolution == "1080p") "720p" else "1080p" },
+          onClick = {
+            resolution = if (resolution == "1080p") "720p" else "1080p"
+            preferences.setStudioResolution(resolution)
+          },
           label = { Text(resolution) },
         )
         FilterChip(
@@ -436,6 +439,7 @@ fun StudioScreen(
             val idx = ChannelRecipes.VOICE_PRESETS.indexOfFirst { it.id == selectedVoice.id }
             selectedVoice =
               ChannelRecipes.VOICE_PRESETS[(idx + 1) % ChannelRecipes.VOICE_PRESETS.size]
+            preferences.setStudioVoiceId(selectedVoice.id)
           },
           label = { Text("Voice: ${selectedVoice.label}") },
         )
@@ -463,7 +467,10 @@ fun StudioScreen(
           FilterChip(
             selected = effectiveDuration == presetSec,
             enabled = !busy,
-            onClick = { duration = presetSec },
+            onClick = {
+              duration = presetSec
+              preferences.setStudioDurationSec(presetSec)
+            },
             label = { Text(formatDurationLabel(presetSec)) },
           )
         }
@@ -535,7 +542,7 @@ fun StudioScreen(
 
       if (isGenerating) {
         OutlinedButton(
-          onClick = { activeGenerationJob?.cancel() },
+          onClick = { VideoRenderService.cancelRender(context) },
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier.weight(0.75f).height(50.dp),
         ) {
@@ -547,375 +554,39 @@ fun StudioScreen(
 
       Button(
         onClick = {
-          activeGenerationJob =
-            scope.launch {
-              isGenerating = true
-              isError = false
-              progress = 6
-              generatedVideo = null
-              statusText = "Connecting to Gemini cloud..."
-
-              val videoId = UUID.randomUUID().toString().replace("-", "").take(12)
-              val outFile = store.videoFile(videoId)
-              val thumbFile = store.thumbFile(videoId)
-              val coverFile = store.coverFile(videoId)
-
-              try {
-                val geminiKey = preferences.getGeminiApiKey()
-                val cleanTopic = topic.trim()
-                val chapters = GeminiRestClient.computeChapterDurations(effectiveDuration)
-                val initialTheme =
-                  if (autoRotateTheme) {
-                    ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
-                  } else {
-                    selectedTheme
-                  }
-
-                val plan: ScriptPlan? =
-                  if (narratedMode) {
-                    val existing = scriptPlan
-                    val cacheMatches =
-                      existing != null &&
-                        scriptPlanDurationSec == effectiveDuration &&
-                        scriptPlanTopic.equals(cleanTopic, ignoreCase = true) &&
-                        (chapters.size == 1 || existing.scenes.size >= chapters.size)
-                    if (cacheMatches) {
-                      existing
-                    } else {
-                      val profile = AiTextClient.computeDurationScriptProfile(effectiveDuration)
-                      statusText =
-                        "Writing ${formatDurationLabel(effectiveDuration)} YouTube script (~${profile.totalWordBudget}w)..."
-                      progress = if (chapters.size > 1) 12 else 20
-                      aiText.generateAutoScriptForDuration(
-                        topic = cleanTopic,
-                        durationSec = effectiveDuration,
-                        language = language,
-                        style = style,
-                        aspectRatio = aspectRatio,
-                        recipe = selectedRecipe,
-                        theme = initialTheme,
-                        onProgress = { msg -> statusText = msg },
-                      ).also { generated ->
-                        scriptPlan = generated
-                        scriptPlanDurationSec = effectiveDuration
-                        scriptPlanTopic = cleanTopic
-                      }
-                    }
-                  } else {
-                    scriptPlan
-                  }
-
-                val chosenTheme =
-                  if (autoRotateTheme) {
-                    val aiTheme =
-                      plan?.recommended_theme_id
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { id ->
-                          ChannelRecipes.VISUAL_THEMES.firstOrNull { it.id.equals(id, ignoreCase = true) }
-                        }
-                    (aiTheme
-                      ?: ChannelRecipes.VISUAL_THEMES[
-                        preferences.getAndAdvanceThemeIndex(ChannelRecipes.VISUAL_THEMES.size)
-                      ]).also { selectedTheme = it }
-                  } else {
-                    selectedTheme
-                  }
-
-                val chosenVoice =
-                  ChannelRecipes.resolveVoicePreset(
-                    selectedVoice = selectedVoice,
-                    planRecommendedVoiceId = plan?.recommended_voice_id,
-                    themeRecommendedVoiceId = chosenTheme.recommendedVoiceId,
-                  )
-
-                val resultTitle =
-                  title.trim().ifEmpty {
-                    plan?.title?.takeIf { it.isNotBlank() }
-                      ?: if (aspectRatio == "9:16" && effectiveDuration <= 60) "$cleanTopic #Shorts" else cleanTopic
-                  }
-                val resultDesc =
-                  description.trim().ifEmpty {
-                    plan?.description?.takeIf { it.isNotBlank() } ?: "Explore the story of $cleanTopic."
-                  }
-                val resultTags =
-                  parsedTags.ifEmpty {
-                    plan?.hashtags?.takeIf { it.isNotEmpty() }
-                      ?: if (aspectRatio == "9:16" && effectiveDuration <= 180) listOf("Shorts", "Mystery", "History")
-                      else listOf("Mystery", "Documentary", "History")
-                  }
-                title = resultTitle
-                description = resultDesc
-                hashtagsText =
-                  resultTags.joinToString(" ") { tag ->
-                    val clean = tag.trim()
-                    if (clean.startsWith("#")) clean else "#$clean"
-                  }
-                val fbCaption = plan?.facebook_caption.orEmpty()
-                val pinnedComment = plan?.pinned_comment.orEmpty()
-                val istSlot =
-                  plan?.recommended_ist_slot.orEmpty().ifBlank {
-                    ChannelRecipes.recommendedIstSlot(aspectRatio)
-                  }
-
-                var finalInteractionId: String? = null
-                val resultMode: String
-
-                if (chapters.size == 1) {
-                  val singleSec = chapters.first()
-                  val promptToUse =
-                    if (narratedMode && plan != null) {
-                      GeminiRestClient.buildNarratedOmniPrompt(
-                        plan = plan,
-                        language = language,
-                        durationSec = singleSec,
-                        style = style,
-                        aspectRatio = aspectRatio,
-                        theme = chosenTheme,
-                        voice = chosenVoice,
-                      )
-                    } else {
-                      plan?.video_prompt?.takeIf { it.isNotBlank() }
-                        ?: "Create a $aspectRatio video about $cleanTopic ($style style, spoken language: $language). ${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Zero screen watermarks."
-                    }
-                  resultMode = if (narratedMode) "narrated_omni" else "text_to_video"
-
-                  val keyframeScene = plan?.scenes?.firstOrNull { it.use_image_to_video }
-                  val keyframe =
-                    resolveKeyframeForScene(
-                      gemini = gemini,
-                      geminiKey = geminiKey,
-                      aspectRatio = aspectRatio,
-                      scene = keyframeScene,
-                      cacheFile = null,
-                      statusLabel = "Generating AI keyframe image...",
-                      onStatus = { statusText = it },
-                    )
-
-                  statusText = "Rendering $aspectRatio video (${chosenTheme.label})..."
-                  progress = 45
-                  val (videoBytes, interactionId) =
-                    gemini.generateOmniVideo(
-                      apiKey = geminiKey,
-                      topic = cleanTopic,
-                      prompt = promptToUse,
-                      language = language,
-                      durationSec = singleSec,
-                      resolution = resolution,
-                      aspectRatio = aspectRatio,
-                      startImageBase64 = keyframe?.first,
-                      startImageMimeType = keyframe?.second ?: "image/jpeg",
-                    )
-                  finalInteractionId = interactionId
-                  withContext(Dispatchers.IO) { outFile.writeBytes(videoBytes) }
-                } else {
-                  resultMode = if (narratedMode) "long_narrated" else "long_omni"
-
-                  val jobKey =
-                    sanitizeJobKey(cleanTopic, effectiveDuration, aspectRatio, resolution, chosenTheme.id)
-                  val jobDir = File(context.cacheDir, "long_jobs/$jobKey").apply { mkdirs() }
-                  val chapterFiles = mutableListOf<File>()
-
-                  for ((idx, chSec) in chapters.withIndex()) {
-                    coroutineContext.ensureActive()
-                    val chNum = idx + 1
-                    val chFile = File(jobDir, "ch_${chNum.toString().padStart(2, '0')}.mp4")
-                    progress = 16 + (idx * 70) / chapters.size
-
-                    if (chFile.exists() && chFile.length() > 1024L) {
-                      statusText = "Resuming: reusing chapter $chNum/${chapters.size}..."
-                      chapterFiles.add(chFile)
-                      continue
-                    }
-
-                    val scene = plan?.scenes?.getOrNull(idx)
-                    val prevScene = if (idx > 0) plan?.scenes?.getOrNull(idx - 1) else null
-                    val kfFile = File(jobDir, "kf_${chNum.toString().padStart(2, '0')}.bin")
-                    val keyframe =
-                      resolveKeyframeForScene(
-                        gemini = gemini,
-                        geminiKey = geminiKey,
-                        aspectRatio = aspectRatio,
-                        scene = scene,
-                        cacheFile = kfFile,
-                        statusLabel = "Ch $chNum/${chapters.size}: generating AI keyframe image...",
-                        onStatus = { statusText = it },
-                      )
-
-                    statusText =
-                      "Rendering chapter $chNum/${chapters.size} (${formatDurationLabel(effectiveDuration)} total)..."
-                    val chPrompt =
-                      if (scene != null && plan != null) {
-                        val miniPlan =
-                          plan.copy(
-                            hook =
-                              if (idx == 0) plan.hook
-                              else "Seamless continuation after: ${prevScene?.caption_text ?: resultTitle}",
-                            scenes = listOf(scene),
-                          )
-                        GeminiRestClient.buildNarratedOmniPrompt(
-                          plan = miniPlan,
-                          language = language,
-                          durationSec = chSec,
-                          style = style,
-                          aspectRatio = aspectRatio,
-                          theme = chosenTheme,
-                          voice = chosenVoice,
-                        ) + " Chapter $chNum of ${chapters.size} for \"$resultTitle\". Keep visual style, voiceover tone, and lighting continuous."
-                      } else {
-                        "Create Chapter $chNum of ${chapters.size} ($chSec-second $aspectRatio segment) for a video about $cleanTopic ($style style, spoken language: $language). " +
-                          "${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Maintain seamless visual continuity and zero watermarks."
-                      }
-
-                    val (chBytes, chInteractionId) =
-                      gemini.generateOmniVideo(
-                        apiKey = geminiKey,
-                        topic = "$cleanTopic (Ch $chNum/${chapters.size})",
-                        prompt = chPrompt,
-                        language = language,
-                        durationSec = chSec,
-                        resolution = resolution,
-                        aspectRatio = aspectRatio,
-                        startImageBase64 = keyframe?.first,
-                        startImageMimeType = keyframe?.second ?: "image/jpeg",
-                      )
-                    if (finalInteractionId == null) finalInteractionId = chInteractionId
-
-                    withContext(Dispatchers.IO) {
-                      val tmpFile = File(jobDir, "ch_${chNum.toString().padStart(2, '0')}.tmp")
-                      tmpFile.writeBytes(chBytes)
-                      if (chFile.exists()) chFile.delete()
-                      if (!tmpFile.renameTo(chFile)) {
-                        tmpFile.copyTo(chFile, overwrite = true)
-                        tmpFile.delete()
-                      }
-                    }
-                    chapterFiles.add(chFile)
-                  }
-
-                  statusText = "Stitching ${chapterFiles.size} cloud chapters..."
-                  progress = 88
-                  withContext(Dispatchers.IO) {
-                    VideoUtil.concatMp4Files(chapterFiles, outFile)
-                    jobDir.deleteRecursively()
-                  }
-                }
-
-                statusText = "Creating AI Thumbnail & Cover PNG..."
-                progress = 90
-                if (narratedMode) {
-                  val thumbPrompt =
-                    plan?.thumbnail_prompt?.takeIf { it.isNotBlank() }
-                      ?: "High-contrast dramatic YouTube cover artwork for $resultTitle ($cleanTopic), ${chosenTheme.paletteDesc}, focal cinematic subject, zero text"
-                  runCatching {
-                    gemini.generateKeyframeImage(
-                      apiKey = geminiKey,
-                      prompt = thumbPrompt,
-                      aspectRatio = aspectRatio,
-                    )
-                  }.onSuccess { (imgBytes, _) ->
-                    withContext(Dispatchers.IO) {
-                      thumbFile.parentFile?.mkdirs()
-                      thumbFile.writeBytes(imgBytes)
-                    }
-                  }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                  }
-                }
-                progress = 94
-                var savedItem =
-                  withContext(Dispatchers.IO) {
-                    val hasThumb =
-                      (thumbFile.exists() && thumbFile.length() > 512L) ||
-                        VideoUtil.extractThumbnail(outFile, thumbFile)
-                    val hasCover =
-                      CoverGenerator.generateCoverPng(
-                        context = context,
-                        sourceThumbFile = thumbFile.takeIf { hasThumb },
-                        outCoverFile = coverFile,
-                        title = resultTitle,
-                        brandLabel = preferences.getBrandLabel(),
-                        theme = chosenTheme,
-                        aspectRatio = aspectRatio,
-                      )
-                    val actualDuration = VideoUtil.measureDurationSeconds(outFile)
-                    store.upsertVideo(
-                      VideoItem(
-                        id = videoId,
-                        title = resultTitle.take(100),
-                        description = resultDesc,
-                        hashtags = resultTags,
-                        topic = cleanTopic,
-                        mode = resultMode,
-                        duration_seconds = actualDuration,
-                        resolution = resolution,
-                        aspect_ratio = aspectRatio,
-                        template_used = chosenTheme.id,
-                        voice_used = chosenVoice.id,
-                        language = language,
-                        created_at = Instant.now().toString(),
-                        file_path = outFile.absolutePath,
-                        thumbnail_path = if (hasThumb) thumbFile.absolutePath else null,
-                        cover_path = if (hasCover) coverFile.absolutePath else null,
-                        interaction_id = finalInteractionId,
-                        facebook_caption = fbCaption,
-                        pinned_comment = pinnedComment,
-                        recommended_ist_slot = istSlot,
-                        file_size_bytes = outFile.length(),
-                      )
-                    )
-                  }
-                var finalStatus =
-                  "Done! Auto-generated MP4, AI Thumbnail, Title, Description & Hashtags."
-                if (autoUploadToYouTube && youTubeClient?.getStatus()?.isAuthorized == true) {
-                  statusText = "Auto-uploading video & thumbnail to YouTube ($autoUploadPrivacy)..."
-                  progress = 97
-                  val thumbToUpload = (savedItem.cover_path ?: savedItem.thumbnail_path)?.let(::File)
-                  youTubeClient.uploadShort(
-                    videoFile = File(savedItem.file_path),
-                    title = savedItem.title,
-                    description = savedItem.description,
-                    tags = savedItem.hashtags,
-                    privacyStatus = autoUploadPrivacy,
-                    isShort = savedItem.aspect_ratio != "16:9" && savedItem.duration_seconds <= 180.0,
-                    thumbnailFile = thumbToUpload,
-                  ).onSuccess { ytRes ->
-                    savedItem =
-                      store.upsertVideo(
-                        savedItem.copy(
-                          youtube_video_id = ytRes.videoId,
-                          youtube_url = ytRes.shortsUrl,
-                        )
-                      )
-                    finalStatus =
-                      if (ytRes.thumbnailUploaded) "Uploaded to YouTube with Thumbnail! ${ytRes.shortsUrl}"
-                      else "Uploaded to YouTube! ${ytRes.shortsUrl}"
-                  }.onFailure { err ->
-                    finalStatus =
-                      "Saved locally, YouTube auto-upload failed: ${err.message}"
-                  }
-                }
-                progress = 100
-                generatedVideo = savedItem
-                isError = false
-                statusText = finalStatus
-              } catch (_: CancellationException) {
-                outFile.delete()
-                thumbFile.delete()
-                coverFile.delete()
-                isError = false
-                statusText = "Generation cancelled. Completed chapters cached for resume."
-              } catch (e: Exception) {
-                outFile.delete()
-                thumbFile.delete()
-                coverFile.delete()
-                isError = true
-                statusText = "Generation failed: ${e.message}"
-              } finally {
-                isGenerating = false
-                activeGenerationJob = null
-              }
+          requestNotificationPermissionIfNeeded()
+          isError = false
+          generatedVideo = null
+          val cleanTopic = topic.trim()
+          val planIfMatching =
+            scriptPlan?.takeIf {
+              scriptPlanDurationSec == effectiveDuration &&
+                scriptPlanTopic.equals(cleanTopic, ignoreCase = true)
             }
+          VideoRenderService.startSingleRender(
+            context = context,
+            request =
+              RenderRequest(
+                topic = cleanTopic,
+                durationSec = effectiveDuration,
+                aspectRatio = aspectRatio,
+                resolution = resolution,
+                voiceId = selectedVoice.id,
+                language = language,
+                style = style,
+                recipeId = selectedRecipe.id,
+                themeId = selectedTheme.id,
+                autoRotateTheme = autoRotateTheme,
+                narratedMode = narratedMode,
+                useLockedTts = useLockedTts,
+                autoUploadToYouTube = autoUploadToYouTube,
+                uploadPrivacy = autoUploadPrivacy,
+                customTitle = title.trim(),
+                customDescription = description.trim(),
+                customTags = parsedTags,
+                existingPlan = planIfMatching,
+              ),
+          )
         },
         enabled = canGenerate,
         shape = RoundedCornerShape(14.dp),
@@ -924,6 +595,105 @@ fun StudioScreen(
         Icon(Icons.Default.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text(if (isGenerating) "$progress%..." else "Generate")
+      }
+    }
+
+    // Topic Queue & Daily Autopilot Controls
+    StudioCard {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Topic Queue & Daily Autopilot", style = MaterialTheme.typography.titleSmall)
+          Text(
+            if (topicQueue.isEmpty()) "Queue topics to batch-render & auto-upload in background"
+            else "${topicQueue.size} topic(s) queued • Runs in foreground service",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = dailyAutopilotEnabled,
+          onCheckedChange = { enabled ->
+            requestNotificationPermissionIfNeeded()
+            dailyAutopilotEnabled = enabled
+            preferences.setDailyAutopilotEnabled(enabled)
+            AutopilotJobService.syncSchedule(context, enabled)
+            statusText =
+              if (enabled) "Daily Autopilot scheduled (requires network & Gemini key)."
+              else "Daily Autopilot paused."
+          },
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            val cleanTopic = topic.trim()
+            if (cleanTopic.isNotEmpty()) {
+              topicQueue =
+                preferences.enqueueTopic(
+                  QueuedTopic(
+                    id = UUID.randomUUID().toString().take(8),
+                    topic = cleanTopic,
+                    durationSec = effectiveDuration,
+                    aspectRatio = aspectRatio,
+                    voiceId = selectedVoice.id,
+                    addedAt = Instant.now().toString(),
+                  )
+                )
+              topic = ""
+              statusText = "Added to queue (${topicQueue.size} total)."
+            }
+          },
+          enabled = !busy && topic.isNotBlank(),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("+ Queue Topic")
+        }
+        Button(
+          onClick = {
+            requestNotificationPermissionIfNeeded()
+            VideoRenderService.startQueueRender(
+              context = context,
+              autoUpload = autoUploadToYouTube,
+              privacy = autoUploadPrivacy,
+            )
+          },
+          enabled = !busy && hasGeminiKey && (topicQueue.isNotEmpty() || dailyAutopilotEnabled),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Run Queue (${topicQueue.size})")
+        }
+      }
+      topicQueue.take(5).forEach { queued ->
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            "${queued.topic} • ${formatDurationLabel(queued.durationSec)} • ${queued.aspectRatio}",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(
+            onClick = { topicQueue = preferences.removeQueuedTopic(queued.id) },
+            enabled = !busy,
+          ) {
+            Icon(Icons.Default.Delete, contentDescription = "Remove queued topic", modifier = Modifier.size(16.dp))
+          }
+        }
       }
     }
 
@@ -1370,7 +1140,10 @@ fun StudioScreen(
         )
         Slider(
           value = (effectiveDuration.coerceAtLeast(60) / 60f).coerceIn(1f, 10f),
-          onValueChange = { mins -> duration = (mins.roundToInt().coerceIn(1, 10)) * 60 },
+          onValueChange = { mins ->
+            duration = (mins.roundToInt().coerceIn(1, 10)) * 60
+            preferences.setStudioDurationSec(duration)
+          },
           valueRange = 1f..10f,
           steps = 8,
           modifier = Modifier.fillMaxWidth(),
@@ -1382,7 +1155,10 @@ fun StudioScreen(
           LONG_DURATION_PRESETS.forEach { presetSec ->
             FilterChip(
               selected = effectiveDuration == presetSec,
-              onClick = { duration = presetSec },
+              onClick = {
+                duration = presetSec
+                preferences.setStudioDurationSec(presetSec)
+              },
               label = { Text(formatDurationLabel(presetSec)) },
             )
           }
@@ -1404,6 +1180,28 @@ fun StudioScreen(
           Switch(checked = narratedMode, onCheckedChange = { narratedMode = it })
         }
 
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Locked Studio TTS Voice", style = MaterialTheme.typography.titleSmall)
+            Text(
+              "Synthesize exact ${selectedVoice.label} timbre via Gemini 3.8 TTS & mix over SFX bed",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = useLockedTts,
+            onCheckedChange = {
+              useLockedTts = it
+              preferences.setLockedTtsVoiceEnabled(it)
+            },
+          )
+        }
+
         Text("Channel Recipe", style = MaterialTheme.typography.titleSmall)
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1415,6 +1213,8 @@ fun StudioScreen(
               onClick = {
                 selectedRecipe = preset
                 style = preset.style
+                preferences.setStudioRecipeId(preset.id)
+                preferences.setStudioStyle(style)
               },
               label = { Text(preset.name) },
             )
@@ -1467,7 +1267,10 @@ fun StudioScreen(
           ChannelRecipes.VOICE_PRESETS.forEach { v ->
             FilterChip(
               selected = selectedVoice.id == v.id,
-              onClick = { selectedVoice = v },
+              onClick = {
+                selectedVoice = v
+                preferences.setStudioVoiceId(v.id)
+              },
               label = { Text(v.label) },
             )
           }
@@ -1482,7 +1285,10 @@ fun StudioScreen(
             .forEach { (code, label) ->
               FilterChip(
                 selected = language == code,
-                onClick = { language = code },
+                onClick = {
+                  language = code
+                  preferences.setStudioLanguage(code)
+                },
                 label = { Text(label) },
               )
             }
@@ -1501,7 +1307,10 @@ fun StudioScreen(
           ).forEach { (key, label) ->
             FilterChip(
               selected = style == key,
-              onClick = { style = key },
+              onClick = {
+                style = key
+                preferences.setStudioStyle(key)
+              },
               label = { Text(label) },
             )
           }
@@ -1527,7 +1336,10 @@ fun StudioScreen(
           Switch(
             checked = autoUploadToYouTube && ytStatus?.isAuthorized == true,
             enabled = ytStatus?.isAuthorized == true,
-            onCheckedChange = { autoUploadToYouTube = it },
+            onCheckedChange = {
+              autoUploadToYouTube = it
+              preferences.setAutoUploadEnabled(it)
+            },
           )
         }
         if (autoUploadToYouTube && ytStatus?.isAuthorized == true) {
@@ -1535,7 +1347,10 @@ fun StudioScreen(
             listOf("private", "unlisted", "public").forEach { modeOpt ->
               FilterChip(
                 selected = autoUploadPrivacy == modeOpt,
-                onClick = { autoUploadPrivacy = modeOpt },
+                onClick = {
+                  autoUploadPrivacy = modeOpt
+                  preferences.setAutoUploadPrivacy(modeOpt)
+                },
                 label = { Text(modeOpt) },
               )
             }

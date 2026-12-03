@@ -46,6 +46,7 @@ import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.ChannelAnalyticsSummary
 import com.aishorts.studio.network.CommentItem
 import com.aishorts.studio.network.OutlierReport
+import com.aishorts.studio.network.QueuedTopic
 import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.components.StatTile
 import com.aishorts.studio.ui.components.StatusPill
@@ -53,6 +54,8 @@ import com.aishorts.studio.ui.components.StudioCard
 import com.aishorts.studio.ui.components.StudioSegmentedBar
 import com.aishorts.studio.util.MediaHelper
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.util.UUID
 
 private enum class GrowthSection(val id: String, val label: String) {
   OUTLIERS("outliers", "Outliers"),
@@ -257,10 +260,30 @@ fun GrowthScreen(
                 ) {
                   Text("AI Angle")
                 }
+                OutlinedButton(
+                  onClick = {
+                    preferences.enqueueTopic(
+                      QueuedTopic(
+                        id = UUID.randomUUID().toString().take(8),
+                        topic = item.title,
+                        durationSec = preferences.getStudioDurationSec(),
+                        aspectRatio = preferences.getStudioAspectRatio(),
+                        voiceId = preferences.getStudioVoiceId(),
+                        addedAt = Instant.now().toString(),
+                      )
+                    )
+                    isError = false
+                    statusText = "Queued for Autopilot: ${item.title}"
+                  },
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.weight(0.95f),
+                ) {
+                  Text("+ Queue")
+                }
                 Button(
                   onClick = { onUseTopicInStudio(item.title) },
                   shape = RoundedCornerShape(10.dp),
-                  modifier = Modifier.weight(1.1f),
+                  modifier = Modifier.weight(0.95f),
                 ) {
                   Text("Use")
                 }
@@ -373,12 +396,37 @@ fun GrowthScreen(
             Text(item.text, style = MaterialTheme.typography.bodyMedium)
 
             item.suggestedTopic?.let { idea ->
-              OutlinedButton(
-                onClick = { onUseTopicInStudio(idea) },
-                shape = RoundedCornerShape(10.dp),
+              Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                Text("Make Short: $idea")
+                OutlinedButton(
+                  onClick = { onUseTopicInStudio(idea) },
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.weight(1.3f),
+                ) {
+                  Text("Make Short: $idea")
+                }
+                OutlinedButton(
+                  onClick = {
+                    preferences.enqueueTopic(
+                      QueuedTopic(
+                        id = UUID.randomUUID().toString().take(8),
+                        topic = idea,
+                        durationSec = preferences.getStudioDurationSec(),
+                        aspectRatio = preferences.getStudioAspectRatio(),
+                        voiceId = preferences.getStudioVoiceId(),
+                        addedAt = Instant.now().toString(),
+                      )
+                    )
+                    isError = false
+                    statusText = "Queued: $idea"
+                  },
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.weight(0.7f),
+                ) {
+                  Text("+ Queue")
+                }
               }
             }
 

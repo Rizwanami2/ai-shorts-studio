@@ -3,6 +3,7 @@ package com.aishorts.studio.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.aishorts.studio.network.AiTextProvider
+import com.aishorts.studio.network.QueuedTopic
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
@@ -184,6 +185,121 @@ class AppPreferences(context: Context) {
   fun peekThemeIndex(themeCount: Int): Int =
     if (themeCount <= 0) 0 else prefs.getInt(KEY_THEME_ROT_INDEX, 0).coerceAtLeast(0) % themeCount
 
+  // Sticky Studio Preferences
+  fun getStudioAspectRatio(): String = prefs.getString(KEY_STUDIO_ASPECT_RATIO, "9:16") ?: "9:16"
+
+  fun setStudioAspectRatio(ratio: String) {
+    prefs.edit().putString(KEY_STUDIO_ASPECT_RATIO, ratio).apply()
+  }
+
+  fun getStudioDurationSec(): Int = prefs.getInt(KEY_STUDIO_DURATION_SEC, 15).coerceIn(15, 600)
+
+  fun setStudioDurationSec(seconds: Int) {
+    prefs.edit().putInt(KEY_STUDIO_DURATION_SEC, seconds.coerceIn(15, 600)).apply()
+  }
+
+  fun getStudioResolution(): String = prefs.getString(KEY_STUDIO_RESOLUTION, "1080p") ?: "1080p"
+
+  fun setStudioResolution(resolution: String) {
+    prefs.edit().putString(KEY_STUDIO_RESOLUTION, resolution).apply()
+  }
+
+  fun getStudioVoiceId(): String = prefs.getString(KEY_STUDIO_VOICE_ID, "auto") ?: "auto"
+
+  fun setStudioVoiceId(voiceId: String) {
+    prefs.edit().putString(KEY_STUDIO_VOICE_ID, voiceId).apply()
+  }
+
+  fun getStudioLanguage(): String = prefs.getString(KEY_STUDIO_LANGUAGE, "en") ?: "en"
+
+  fun setStudioLanguage(lang: String) {
+    prefs.edit().putString(KEY_STUDIO_LANGUAGE, lang).apply()
+  }
+
+  fun getStudioStyle(): String = prefs.getString(KEY_STUDIO_STYLE, "cinematic") ?: "cinematic"
+
+  fun setStudioStyle(style: String) {
+    prefs.edit().putString(KEY_STUDIO_STYLE, style).apply()
+  }
+
+  fun getStudioRecipeId(): String =
+    prefs.getString(KEY_STUDIO_RECIPE_ID, "lost-relics-mystery") ?: "lost-relics-mystery"
+
+  fun setStudioRecipeId(recipeId: String) {
+    prefs.edit().putString(KEY_STUDIO_RECIPE_ID, recipeId).apply()
+  }
+
+  fun isLockedTtsVoiceEnabled(): Boolean = prefs.getBoolean(KEY_LOCKED_TTS_VOICE, true)
+
+  fun setLockedTtsVoiceEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_LOCKED_TTS_VOICE, enabled).apply()
+  }
+
+  fun isAutoUploadEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_UPLOAD_ENABLED, false)
+
+  fun setAutoUploadEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_AUTO_UPLOAD_ENABLED, enabled).apply()
+  }
+
+  fun getAutoUploadPrivacy(): String =
+    prefs.getString(KEY_AUTO_UPLOAD_PRIVACY, "private") ?: "private"
+
+  fun setAutoUploadPrivacy(privacy: String) {
+    prefs.edit().putString(KEY_AUTO_UPLOAD_PRIVACY, privacy).apply()
+  }
+
+  // Topic Queue & Daily Autopilot
+  fun getTopicQueue(): List<QueuedTopic> {
+    val raw = prefs.getString(KEY_TOPIC_QUEUE_JSON, null) ?: return emptyList()
+    return runCatching {
+      gson.fromJson(raw, Array<QueuedTopic>::class.java)?.toList().orEmpty()
+    }.getOrDefault(emptyList())
+  }
+
+  fun saveTopicQueue(items: List<QueuedTopic>) {
+    prefs.edit().putString(KEY_TOPIC_QUEUE_JSON, gson.toJson(items.take(30))).apply()
+  }
+
+  fun enqueueTopic(item: QueuedTopic): List<QueuedTopic> {
+    val clean = item.topic.trim()
+    if (clean.isEmpty()) return getTopicQueue()
+    val current = getTopicQueue().toMutableList()
+    if (current.none { it.topic.equals(clean, ignoreCase = true) }) {
+      current.add(item.copy(topic = clean))
+      saveTopicQueue(current)
+    }
+    return getTopicQueue()
+  }
+
+  fun removeQueuedTopic(id: String): List<QueuedTopic> {
+    val updated = getTopicQueue().filterNot { it.id == id }
+    saveTopicQueue(updated)
+    return updated
+  }
+
+  fun clearTopicQueue() {
+    prefs.edit().remove(KEY_TOPIC_QUEUE_JSON).apply()
+  }
+
+  fun isDailyAutopilotEnabled(): Boolean = prefs.getBoolean(KEY_DAILY_AUTOPILOT_ENABLED, false)
+
+  fun setDailyAutopilotEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_DAILY_AUTOPILOT_ENABLED, enabled).apply()
+  }
+
+  fun getLastAutopilotRunDate(): String = prefs.getString(KEY_AUTOPILOT_LAST_DATE, "") ?: ""
+
+  fun setLastAutopilotRunDate(dateStr: String) {
+    prefs.edit().putString(KEY_AUTOPILOT_LAST_DATE, dateStr).apply()
+  }
+
+  fun getAndAdvanceAutopilotChipCursor(size: Int): Int {
+    if (size <= 0) return 0
+    val cur = prefs.getInt(KEY_AUTOPILOT_CHIP_CURSOR, 0).coerceAtLeast(0) % size
+    prefs.edit().putInt(KEY_AUTOPILOT_CHIP_CURSOR, (cur + 1) % size).apply()
+    return cur
+  }
+
   companion object {
     private const val PREFS_NAME = "ai_shorts_standalone_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
@@ -208,6 +324,20 @@ class AppPreferences(context: Context) {
     private const val KEY_BRAND_LABEL = "brand_label"
     private const val KEY_AUTO_ROTATE_THEME = "auto_rotate_theme"
     private const val KEY_THEME_ROT_INDEX = "theme_rotation_index"
+    private const val KEY_STUDIO_ASPECT_RATIO = "studio_aspect_ratio"
+    private const val KEY_STUDIO_DURATION_SEC = "studio_duration_sec"
+    private const val KEY_STUDIO_RESOLUTION = "studio_resolution"
+    private const val KEY_STUDIO_VOICE_ID = "studio_voice_id"
+    private const val KEY_STUDIO_LANGUAGE = "studio_language"
+    private const val KEY_STUDIO_STYLE = "studio_style"
+    private const val KEY_STUDIO_RECIPE_ID = "studio_recipe_id"
+    private const val KEY_LOCKED_TTS_VOICE = "studio_locked_tts_voice"
+    private const val KEY_AUTO_UPLOAD_ENABLED = "studio_auto_upload_enabled"
+    private const val KEY_AUTO_UPLOAD_PRIVACY = "studio_auto_upload_privacy"
+    private const val KEY_TOPIC_QUEUE_JSON = "topic_queue_json"
+    private const val KEY_DAILY_AUTOPILOT_ENABLED = "daily_autopilot_enabled"
+    private const val KEY_AUTOPILOT_LAST_DATE = "autopilot_last_run_date"
+    private const val KEY_AUTOPILOT_CHIP_CURSOR = "autopilot_chip_cursor"
     const val DEFAULT_GITHUB_REPO = "Rizwanami2/ai-shorts-studio"
 
     fun maskApiKey(raw: String): String {

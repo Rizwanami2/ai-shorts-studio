@@ -12,6 +12,9 @@ import com.aishorts.studio.ui.screens.LONG_DURATION_PRESETS
 import com.aishorts.studio.ui.screens.cycleDurationPreset
 import com.aishorts.studio.ui.screens.formatDurationLabel
 import com.aishorts.studio.util.GitHubUpdater
+import com.aishorts.studio.util.VideoUtil
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -330,5 +333,68 @@ class StandaloneStudioTests {
     assertEquals(40, p600.sceneCount)
     assertEquals(600, p600.chapterDurations.sum())
     assertTrue(p600.totalWordBudget in 1350..1680)
+  }
+
+  @Test
+  fun chapterTimestampsAndLockedCharonTtsHelpersWorkCleanly() {
+    val scenes =
+      listOf(
+        ScenePlan("Narration 1", "Visual 1", "The Sealed Door"),
+        ScenePlan("Narration 2", "Visual 2", "Beneath the Vault"),
+        ScenePlan("Narration 3", "Visual 3", "Final Discovery"),
+      )
+    val ts = AiTextClient.formatChapterTimestamps(listOf(15, 15, 10), scenes)
+    assertTrue(ts.contains("00:00 The Sealed Door"))
+    assertTrue(ts.contains("00:15 Beneath the Vault"))
+    assertTrue(ts.contains("00:30 Final Discovery"))
+
+    val enriched = AiTextClient.appendChapterTimestampsIfNeeded("Mystery intro.", listOf(15, 15, 10), scenes)
+    assertTrue(enriched.startsWith("Mystery intro."))
+    assertTrue(enriched.contains("Chapters:\n00:00 The Sealed Door"))
+
+    // Verify Gemini TTS prebuilt voice mapping
+    assertEquals("Charon", ChannelRecipes.VOICE_PRESETS.first { it.id == "charon" }.geminiTtsVoiceName)
+
+    // Verify synthetic WAV parser and PCM mixing
+    val pcmCount = 4
+    val wav = ByteArray(44 + pcmCount * 2)
+    val bb = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+    bb.put("RIFF".toByteArray())
+    bb.putInt(36 + pcmCount * 2)
+    bb.put("WAVE".toByteArray())
+    bb.put("fmt ".toByteArray())
+    bb.putInt(16) // fmt size
+    bb.putShort(1) // PCM
+    bb.putShort(1) // mono
+    bb.putInt(24000) // sampleRate
+    bb.putInt(48000) // byteRate
+    bb.putShort(2) // blockAlign
+    bb.putShort(16) // bitsPerSample
+    bb.put("data".toByteArray())
+    bb.putInt(pcmCount * 2)
+    bb.putShort(1000)
+    bb.putShort(-1000)
+    bb.putShort(2000)
+    bb.putShort(-2000)
+
+    val parsed = VideoUtil.parseWavBytes(wav)
+    assertTrue(parsed != null)
+    assertEquals(24000, parsed!!.sampleRate)
+    assertEquals(1, parsed.channels)
+    assertEquals(4, parsed.samples.size)
+
+    val resampled = VideoUtil.resampleToMono(parsed.samples, 1, 24000, 44100)
+    assertTrue(resampled.size >= 6)
+
+    val mixed =
+      VideoUtil.mixPcmTracks(
+        voice = shortArrayOf(1000, 2000, 32700),
+        bed = shortArrayOf(400, -400, 4000),
+        maxSamples = 3,
+        bedGain = 0.25f,
+      )
+    assertEquals(1100, mixed[0].toInt())
+    assertEquals(1900, mixed[1].toInt())
+    assertEquals(32767, mixed[2].toInt())
   }
 }

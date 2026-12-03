@@ -26,6 +26,7 @@ data class VoicePreset(
   val id: String,
   val label: String,
   val promptCue: String,
+  val geminiTtsVoiceName: String = "Charon",
 )
 
 data class ScenePlan(
@@ -201,4 +202,13 @@ data class AppUpdateInfo(
   val apkSha256: String? = null,
   val htmlUrl: String,
   val isUpdateAvailable: Boolean,
+)
+
+data class QueuedTopic(
+  val id: String,
+  val topic: String,
+  val durationSec: Int = 60,
+  val aspectRatio: String = "9:16",
+  val voiceId: String = "charon",
+  val addedAt: String = "",
 )

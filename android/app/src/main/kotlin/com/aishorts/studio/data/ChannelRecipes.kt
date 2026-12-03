@@ -73,31 +73,37 @@ object ChannelRecipes {
         id = "auto",
         label = "Auto (AI Picks)",
         promptCue = "deep engaging documentary narrator timbre matched dynamically to the script and visual atmosphere",
+        geminiTtsVoiceName = "Charon",
       ),
       VoicePreset(
         id = "charon",
         label = "Charon",
         promptCue = "Gemini Charon studio voice — deep, calm, authoritative, and informative narrator with crisp articulation and balanced pacing",
+        geminiTtsVoiceName = "Charon",
       ),
       VoicePreset(
         id = "onyx",
         label = "Dark Onyx",
         promptCue = "low gravelly ominous mystery narrator with suspenseful pauses",
+        geminiTtsVoiceName = "Algenib",
       ),
       VoicePreset(
         id = "baritone",
         label = "Warm Baritone",
         promptCue = "rich cinematic chest-resonance documentary storyteller voice",
+        geminiTtsVoiceName = "Orus",
       ),
       VoicePreset(
         id = "blend",
         label = "Thriller Blend",
         promptCue = "modern investigative thriller baritone voice, crisp and gripping",
+        geminiTtsVoiceName = "Umbriel",
       ),
       VoicePreset(
         id = "adam",
         label = "Punchy Mystery",
         promptCue = "fast-paced energetic high-retention mystery narrator",
+        geminiTtsVoiceName = "Fenrir",
       ),
     )
 

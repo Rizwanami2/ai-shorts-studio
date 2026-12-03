@@ -30,6 +30,7 @@ class GeminiRestClient {
     const val MODEL_SCRIPT = "gemini-4-hydrogen"
     const val MODEL_VIDEO = "gemini-omni-1.2-flash"
     const val MODEL_IMAGE = "gemini-nano-banana-2.1"
+    const val MODEL_TTS = "gemini-3.8-flash-tts"
     const val MAX_SINGLE_CLIP_SECONDS = 15
     const val MAX_LONG_VIDEO_SECONDS = 600
 
@@ -64,17 +65,27 @@ class GeminiRestClient {
       aspectRatio: String = "9:16",
       theme: VisualThemePreset? = null,
       voice: VoicePreset? = null,
+      suppressSpokenDialogue: Boolean = false,
     ): String {
       val scenes = plan.scenes
       val formatDesc =
         if (aspectRatio == "16:9") "16:9 widescreen cinematic documentary video"
         else "vertical 9:16 YouTube Short & Reel"
       val themeCue = theme?.let { "Visual palette: ${it.paletteDesc}." }.orEmpty()
-      val voiceCue = voice?.let { "Narrator voice: ${it.promptCue}." }.orEmpty()
+      val voiceCue =
+        if (suppressSpokenDialogue) {
+          "No spoken dialogue or voiceover; generate purely cinematic visuals, crisp environmental SFX, and ambient underscore."
+        } else {
+          voice?.let { "Narrator voice: ${it.promptCue}." }.orEmpty()
+        }
       val soundDesignCue =
         plan.sound_design_summary.trim().takeIf { it.isNotEmpty() }?.let { "Sound design: $it." }.orEmpty()
       val safetyCue =
-        "Place clean short captions inside safe screen zones, keep zero external source watermarks, and mix clear studio narration cleanly over crisp timed SFX and an atmospheric underscore."
+        if (suppressSpokenDialogue) {
+          "Place clean short captions inside safe screen zones, keep zero external source watermarks, and mix SFX and dark ambient music cleanly with no dialogue."
+        } else {
+          "Place clean short captions inside safe screen zones, keep zero external source watermarks, and mix clear studio narration cleanly over crisp timed SFX and an atmospheric underscore."
+        }
 
       if (scenes.isEmpty()) {
         return listOf(
@@ -98,7 +109,9 @@ class GeminiRestClient {
           scene.camera_motion.trim().takeIf { it.isNotEmpty() }?.let {
             parts.add("Camera motion: $it.")
           }
-          parts.add("Spoken narration ($language): \"${scene.narration}\".")
+          if (!suppressSpokenDialogue) {
+            parts.add("Spoken narration ($language): \"${scene.narration}\".")
+          }
           scene.sfx_cue.trim().takeIf { it.isNotEmpty() }?.let {
             parts.add("Sound design / SFX: $it.")
           }
@@ -109,11 +122,12 @@ class GeminiRestClient {
           parts.joinToString(" ")
         }.joinToString(" ")
       return listOf(
-        "Create a $durationSec-second $formatDesc ($style style, spoken language: $language).",
+        if (suppressSpokenDialogue) "Create a $durationSec-second $formatDesc ($style style, no spoken dialogue)."
+        else "Create a $durationSec-second $formatDesc ($style style, spoken language: $language).",
         themeCue,
         voiceCue,
         soundDesignCue,
-        "Opening hook: \"${plan.hook}\".",
+        if (suppressSpokenDialogue) "" else "Opening hook: \"${plan.hook}\".",
         timeline,
         safetyCue,
       ).filter { it.isNotBlank() }.joinToString(" ")
@@ -461,6 +475,49 @@ class GeminiRestClient {
       val bytes = resolveMediaBytes(apiKey, part)
       val mimeType = part.optString("mime_type").ifBlank { "image/png" }
       bytes to mimeType
+    }
+
+  suspend fun generateTtsWav(
+    apiKey: String,
+    text: String,
+    voiceName: String = "Charon",
+    styleCue: String = "clear, steady, authoritative documentary narrator",
+  ): ByteArray =
+    withContext(Dispatchers.IO) {
+      val spoken = text.trim()
+      require(spoken.isNotEmpty()) { "TTS narration text is empty." }
+      val annotation =
+        JSONObject()
+          .put("type", "speech_metadata")
+          .put("style", styleCue)
+      val contentObj =
+        JSONObject()
+          .put("type", "text")
+          .put("text", spoken)
+          .put("annotations", JSONArray().put(annotation))
+      val userInput =
+        JSONObject()
+          .put("type", "user_input")
+          .put("content", JSONArray().put(contentObj))
+      val payload =
+        JSONObject().apply {
+          put("model", MODEL_TTS)
+          put("input", JSONArray().put(userInput))
+          put("response_format", JSONObject().put("type", "audio"))
+          put(
+            "generation_config",
+            JSONObject().put(
+              "speech_config",
+              JSONArray().put(JSONObject().put("voice", voiceName)),
+            ),
+          )
+        }
+      val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = API_V1BETA)
+      val part =
+        extractContentFromInteraction(interaction, "audio")
+          ?: interaction.optJSONObject("output_audio")
+          ?: error("Gemini TTS did not return audio data.")
+      resolveMediaBytes(apiKey, part)
     }
 
   private fun imagePart(cleanBase64: String, mimeType: String = "image/jpeg"): JSONObject =
