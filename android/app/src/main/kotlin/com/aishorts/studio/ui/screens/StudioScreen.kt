@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
@@ -83,6 +83,7 @@ import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.service.AutopilotJobService
 import com.aishorts.studio.service.RenderRequest
 import com.aishorts.studio.service.RenderStateBus
+import com.aishorts.studio.service.VideoRenderEngine
 import com.aishorts.studio.service.VideoRenderService
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
@@ -169,6 +170,7 @@ fun StudioScreen(
   var editScriptExpanded by remember { mutableStateOf(false) }
 
   var showCustomizeSheet by remember { mutableStateOf(false) }
+  var showQuotaConfirmDialog by remember { mutableStateOf(false) }
   var showStudioUploadDialog by remember { mutableStateOf(false) }
   var studioUploadTitle by remember { mutableStateOf("") }
   var studioUploadDesc by remember { mutableStateOf("") }
@@ -540,6 +542,42 @@ fun StudioScreen(
 
       val canGenerate = !busy && topic.isNotBlank() && hasGeminiKey
 
+      fun dispatchForegroundRender() {
+        requestNotificationPermissionIfNeeded()
+        isError = false
+        generatedVideo = null
+        val cleanTopic = topic.trim()
+        val planIfMatching =
+          scriptPlan?.takeIf {
+            scriptPlanDurationSec == effectiveDuration &&
+              scriptPlanTopic.equals(cleanTopic, ignoreCase = true)
+          }
+        VideoRenderService.startSingleRender(
+          context = context,
+          request =
+            RenderRequest(
+              topic = cleanTopic,
+              durationSec = effectiveDuration,
+              aspectRatio = aspectRatio,
+              resolution = resolution,
+              voiceId = selectedVoice.id,
+              language = language,
+              style = style,
+              recipeId = selectedRecipe.id,
+              themeId = selectedTheme.id,
+              autoRotateTheme = autoRotateTheme,
+              narratedMode = narratedMode,
+              useLockedTts = useLockedTts,
+              autoUploadToYouTube = autoUploadToYouTube,
+              uploadPrivacy = autoUploadPrivacy,
+              customTitle = title.trim(),
+              customDescription = description.trim(),
+              customTags = parsedTags,
+              existingPlan = planIfMatching,
+            ),
+        )
+      }
+
       if (isGenerating) {
         OutlinedButton(
           onClick = { VideoRenderService.cancelRender(context) },
@@ -554,39 +592,8 @@ fun StudioScreen(
 
       Button(
         onClick = {
-          requestNotificationPermissionIfNeeded()
-          isError = false
-          generatedVideo = null
-          val cleanTopic = topic.trim()
-          val planIfMatching =
-            scriptPlan?.takeIf {
-              scriptPlanDurationSec == effectiveDuration &&
-                scriptPlanTopic.equals(cleanTopic, ignoreCase = true)
-            }
-          VideoRenderService.startSingleRender(
-            context = context,
-            request =
-              RenderRequest(
-                topic = cleanTopic,
-                durationSec = effectiveDuration,
-                aspectRatio = aspectRatio,
-                resolution = resolution,
-                voiceId = selectedVoice.id,
-                language = language,
-                style = style,
-                recipeId = selectedRecipe.id,
-                themeId = selectedTheme.id,
-                autoRotateTheme = autoRotateTheme,
-                narratedMode = narratedMode,
-                useLockedTts = useLockedTts,
-                autoUploadToYouTube = autoUploadToYouTube,
-                uploadPrivacy = autoUploadPrivacy,
-                customTitle = title.trim(),
-                customDescription = description.trim(),
-                customTags = parsedTags,
-                existingPlan = planIfMatching,
-              ),
-          )
+          if (effectiveDuration >= 120) showQuotaConfirmDialog = true
+          else dispatchForegroundRender()
         },
         enabled = canGenerate,
         shape = RoundedCornerShape(14.dp),
@@ -595,6 +602,42 @@ fun StudioScreen(
         Icon(Icons.Default.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text(if (isGenerating) "$progress%..." else "Generate")
+      }
+
+      if (showQuotaConfirmDialog) {
+        val est =
+          VideoRenderEngine.estimateRenderWorkload(
+            durationSec = effectiveDuration,
+            narratedMode = narratedMode,
+            useLockedTts = useLockedTts,
+          )
+        AlertDialog(
+          onDismissRequest = { showQuotaConfirmDialog = false },
+          title = { Text("Start ${formatDurationLabel(effectiveDuration)} Cloud Render?") },
+          text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(est.summaryLine, style = MaterialTheme.typography.bodyMedium)
+              Text(
+                "Runs in a background Foreground Service so you can switch apps or lock your screen safely.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                showQuotaConfirmDialog = false
+                dispatchForegroundRender()
+              },
+            ) {
+              Text("Start Render")
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = { showQuotaConfirmDialog = false }) { Text("Cancel") }
+          },
+        )
       }
     }
 
@@ -654,7 +697,7 @@ fun StudioScreen(
           shape = RoundedCornerShape(10.dp),
           modifier = Modifier.weight(1f),
         ) {
-          Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+          Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
           Text("+ Queue Topic")
         }
@@ -1030,12 +1073,12 @@ fun StudioScreen(
               label = { Text("Hashtags / Tags (comma separated)") },
               singleLine = true,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              listOf("private", "unlisted", "public").forEach { modeOpt ->
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              listOf("private", "unlisted", "public", "scheduled").forEach { modeOpt ->
                 FilterChip(
                   selected = studioUploadPrivacy == modeOpt,
                   onClick = { studioUploadPrivacy = modeOpt },
-                  label = { Text(modeOpt) },
+                  label = { Text(if (modeOpt == "scheduled") "Peak IST" else modeOpt) },
                 )
               }
             }
@@ -1081,14 +1124,19 @@ fun StudioScreen(
                     .map { it.trim().removePrefix("#") }
                     .filter { it.isNotEmpty() }
                 val thumbFile = (current.cover_path ?: current.thumbnail_path)?.let(::File)
+                val scheduledIso =
+                  if (studioUploadPrivacy == "scheduled") {
+                    YouTubeClient.computeNextPeakIstPublishAtIso(current.aspect_ratio)
+                  } else null
                 youTubeClient.uploadShort(
                   videoFile = File(current.file_path),
                   title = studioUploadTitle,
                   description = studioUploadDesc,
                   tags = tagsList,
-                  privacyStatus = studioUploadPrivacy,
+                  privacyStatus = if (scheduledIso != null) "private" else studioUploadPrivacy,
                   isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
                   thumbnailFile = thumbFile,
+                  publishAtIso = scheduledIso,
                 ).onSuccess { res ->
                   generatedVideo =
                     store.upsertVideo(
@@ -1102,8 +1150,12 @@ fun StudioScreen(
                     )
                   isError = false
                   statusText =
-                    if (res.thumbnailUploaded) "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
-                    else "Uploaded to YouTube! ${res.shortsUrl}"
+                    when {
+                      scheduledIso != null ->
+                        "Scheduled for ${ChannelRecipes.recommendedIstSlot(current.aspect_ratio)}! ${res.shortsUrl}"
+                      res.thumbnailUploaded -> "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
+                      else -> "Uploaded to YouTube! ${res.shortsUrl}"
+                    }
                 }.onFailure { err ->
                   isError = true
                   statusText = "Upload error: ${err.message}"
@@ -1343,15 +1395,15 @@ fun StudioScreen(
           )
         }
         if (autoUploadToYouTube && ytStatus?.isAuthorized == true) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("private", "unlisted", "public").forEach { modeOpt ->
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("private", "unlisted", "public", "scheduled").forEach { modeOpt ->
               FilterChip(
                 selected = autoUploadPrivacy == modeOpt,
                 onClick = {
                   autoUploadPrivacy = modeOpt
                   preferences.setAutoUploadPrivacy(modeOpt)
                 },
-                label = { Text(modeOpt) },
+                label = { Text(if (modeOpt == "scheduled") "Peak IST" else modeOpt) },
               )
             }
           }

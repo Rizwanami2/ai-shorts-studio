@@ -651,5 +651,46 @@ fun SettingsScreen(
         )
       }
     }
+
+    // 5. Render Cache & Storage Cleanup
+    val longJobsDir = remember { File(context.cacheDir, "long_jobs") }
+    var cacheRefreshTick by remember { mutableIntStateOf(0) }
+    val (cachedFileCount, cachedBytes) =
+      remember(cacheRefreshTick) {
+        if (!longJobsDir.exists()) 0 to 0L
+        else {
+          val files = longJobsDir.walkTopDown().filter { it.isFile }.toList()
+          files.size to files.sumOf { it.length() }
+        }
+      }
+    val cachedMb = String.format("%.1f MB", cachedBytes / (1024.0 * 1024.0))
+
+    StudioCard {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Chapter Render Cache", style = MaterialTheme.typography.titleSmall)
+          Text(
+            if (cachedFileCount == 0) "No paused chapter files stored"
+            else "$cachedFileCount cached chapter file(s) • $cachedMb",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        OutlinedButton(
+          onClick = {
+            longJobsDir.deleteRecursively()
+            cacheRefreshTick++
+          },
+          enabled = cachedFileCount > 0,
+          shape = RoundedCornerShape(12.dp),
+        ) {
+          Text("Clear Cache")
+        }
+      }
+    }
   }
 }

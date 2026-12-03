@@ -632,12 +632,12 @@ fun LibraryScreen(
             label = { Text("Tags (comma separated)") },
             singleLine = true,
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("private", "unlisted", "public").forEach { modeOpt ->
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("private", "unlisted", "public", "scheduled").forEach { modeOpt ->
               FilterChip(
                 selected = uploadPrivacy == modeOpt,
                 onClick = { uploadPrivacy = modeOpt },
-                label = { Text(modeOpt) },
+                label = { Text(if (modeOpt == "scheduled") "Peak IST" else modeOpt) },
               )
             }
           }
@@ -688,15 +688,20 @@ fun LibraryScreen(
               isError = false
               statusText = "Uploading to YouTube Data API v3..."
               val thumbUploadFile = (current.cover_path ?: current.thumbnail_path)?.let(::File)
+              val scheduledIso =
+                if (uploadPrivacy == "scheduled") {
+                  YouTubeClient.computeNextPeakIstPublishAtIso(current.aspect_ratio)
+                } else null
               val result =
                 youTubeClient.uploadShort(
                   videoFile = File(current.file_path),
                   title = uploadTitle,
                   description = uploadDescription,
                   tags = tagsList,
-                  privacyStatus = uploadPrivacy,
+                  privacyStatus = if (scheduledIso != null) "private" else uploadPrivacy,
                   isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
                   thumbnailFile = thumbUploadFile,
+                  publishAtIso = scheduledIso,
                 )
               result.onSuccess { res ->
                 val updated =
@@ -709,8 +714,11 @@ fun LibraryScreen(
                 selectedVideo = updated
                 refreshLibrary()
                 statusText =
-                  if (res.thumbnailUploaded) "Published with thumbnail! ${res.shortsUrl}"
-                  else "Published! ${res.shortsUrl}"
+                  when {
+                    scheduledIso != null -> "Scheduled for $istSlot! ${res.shortsUrl}"
+                    res.thumbnailUploaded -> "Published with thumbnail! ${res.shortsUrl}"
+                    else -> "Published! ${res.shortsUrl}"
+                  }
               }.onFailure { err ->
                 isError = true
                 statusText = "Upload error: ${err.message}"

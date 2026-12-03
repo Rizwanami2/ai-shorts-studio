@@ -110,8 +110,15 @@ object VideoUtil {
       info.offset = 0
       info.size = size
       info.presentationTimeUs = extractor.sampleTime + ptsOffsetUs
-      @Suppress("DEPRECATION")
-      info.flags = extractor.sampleFlags
+      val sampleFlags = extractor.sampleFlags
+      var codecFlags = 0
+      if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+      }
+      if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+      }
+      info.flags = codecFlags
       lastPtsUs = max(lastPtsUs, info.presentationTimeUs)
       muxer.writeSampleData(outTrack, buffer, info)
       extractor.advance()
@@ -226,10 +233,16 @@ object VideoUtil {
     bedGain: Float = 0.25f,
   ): ShortArray {
     val len = maxSamples.coerceAtLeast(1)
+    val clippedVoice = voice.size > len
+    val fadeLen = if (clippedVoice) min(660, len) else 0
     return ShortArray(len) { i ->
-      val v = if (i < voice.size) voice[i].toInt() else 0
-      val b = if (i < bed.size) (bed[i] * bedGain).roundToInt() else 0
-      (v + b).coerceIn(-32768, 32767).toShort()
+      val rawV = if (i < voice.size) voice[i].toFloat() else 0f
+      val env =
+        if (fadeLen > 0 && i >= len - fadeLen) {
+          ((len - 1 - i).coerceAtLeast(0).toFloat() / fadeLen.toFloat())
+        } else 1f
+      val b = if (i < bed.size) (bed[i] * bedGain) else 0f
+      (rawV * env + b).roundToInt().coerceIn(-32768, 32767).toShort()
     }
   }
 

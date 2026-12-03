@@ -114,10 +114,10 @@ class AiTextClient(
     val prompt =
       """
       Create a high-retention $formatLabel plan about: $topic
-      Exact target video duration: ${clampedDur}s (${profile.pacingTier}, total spoken budget ~${profile.totalWordBudget} words at natural ~2.4 words/sec pacing)
+      Exact target video duration: ${clampedDur}s (${profile.pacingTier}, total spoken budget ~${profile.totalWordBudget} words at natural ~2.1 words/sec pacing)
       Language: $language
       Tone/Style: $style
-      Number of scenes: $targetScenes (~$avgWordsPerScene spoken words per scene so the narration fills ${clampedDur}s cleanly)
+      Number of scenes: $targetScenes (~$avgWordsPerScene spoken words per scene so narration finishes 0.5-1s cleanly without clipped words)
       $recipeLine
       $themeLine
       $strategyContext
@@ -768,7 +768,7 @@ class AiTextClient(
             clamped <= 11 -> 2
             else -> 3
           }
-        val baseWords = maxOf(7, ((clamped * 2.4).roundToInt() / scenes))
+        val baseWords = maxOf(6, ((clamped * 2.1).roundToInt() / scenes))
         val words = List(scenes) { baseWords }
         ScriptDurationProfile(
           durationSeconds = clamped,
@@ -779,7 +779,7 @@ class AiTextClient(
           pacingTier = "Punchy Fast-Hook Short (${clamped}s)",
         )
       } else {
-        val words = chapters.map { chSec -> (chSec * 2.4).roundToInt().coerceIn(7, 42) }
+        val words = chapters.map { chSec -> (chSec * 2.1).roundToInt().coerceIn(6, 33) }
         val tier =
           when {
             clamped <= 45 -> "Tight Multi-Beat Narrative (${clamped}s)"

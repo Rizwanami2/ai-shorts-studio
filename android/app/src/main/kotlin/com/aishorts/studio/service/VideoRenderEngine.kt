@@ -257,15 +257,18 @@ class VideoRenderEngine(
 
         if (lockTts) {
           val narrationText =
-            plan!!.scenes.joinToString(" ") { it.narration.trim() }.trim().ifBlank { plan.hook }
-          applyLockedTtsTrack(
-            geminiKey = geminiKey,
-            mp4File = outFile,
-            narrationText = narrationText,
-            voiceName = chosenVoice.geminiTtsVoiceName,
-            styleCue = chosenVoice.promptCue,
-            onProgress = { publishStatus(78, "Mixing locked ${chosenVoice.label} TTS voiceover...") },
-          )
+            plan?.scenes?.joinToString(" ") { it.narration.trim() }?.trim().orEmpty()
+              .ifBlank { plan?.hook.orEmpty() }
+          if (narrationText.isNotEmpty()) {
+            applyLockedTtsTrack(
+              geminiKey = geminiKey,
+              mp4File = outFile,
+              narrationText = narrationText,
+              voiceName = chosenVoice.geminiTtsVoiceName,
+              styleCue = chosenVoice.promptCue,
+              onProgress = { publishStatus(78, "Mixing locked ${chosenVoice.label} TTS voiceover...") },
+            )
+          }
         }
       } else {
         resultMode = if (request.narratedMode) "long_narrated" else "long_omni"
@@ -299,12 +302,13 @@ class VideoRenderEngine(
             )
 
           publishStatus(pct, "Rendering chapter $chNum/${chapters.size} (${formatDur(request.durationSec)} total)...")
+          val ownerPlan = plan
           val chPrompt =
-            if (scene != null && plan != null) {
+            if (scene != null && ownerPlan != null) {
               val miniPlan =
-                plan.copy(
+                ownerPlan.copy(
                   hook =
-                    if (idx == 0) plan.hook
+                    if (idx == 0) ownerPlan.hook
                     else "Seamless continuation after: ${prevScene?.caption_text ?: resultTitle}",
                   scenes = listOf(scene),
                 )
@@ -433,16 +437,23 @@ class VideoRenderEngine(
 
       var finalStatus = "Done! Auto-generated MP4, AI Thumbnail, Title, Description & Hashtags."
       if (request.autoUploadToYouTube && youTubeClient.getStatus().isAuthorized) {
-        publishStatus(97, "Uploading video & AI thumbnail to YouTube (${request.uploadPrivacy})...")
+        val scheduledIso =
+          if (request.uploadPrivacy == "scheduled") {
+            YouTubeClient.computeNextPeakIstPublishAtIso(savedItem.aspect_ratio)
+          } else null
+        val uploadModeLabel =
+          if (scheduledIso != null) "scheduled Peak IST" else request.uploadPrivacy
+        publishStatus(97, "Uploading video & AI thumbnail to YouTube ($uploadModeLabel)...")
         val thumbToUpload = (savedItem.cover_path ?: savedItem.thumbnail_path)?.let(::File)
         youTubeClient.uploadShort(
           videoFile = File(savedItem.file_path),
           title = savedItem.title,
           description = savedItem.description,
           tags = savedItem.hashtags,
-          privacyStatus = request.uploadPrivacy,
+          privacyStatus = if (scheduledIso != null) "private" else request.uploadPrivacy,
           isShort = savedItem.aspect_ratio != "16:9" && savedItem.duration_seconds <= 180.0,
           thumbnailFile = thumbToUpload,
+          publishAtIso = scheduledIso,
         ).onSuccess { ytRes ->
           savedItem =
             store.upsertVideo(
@@ -452,8 +463,12 @@ class VideoRenderEngine(
               )
             )
           finalStatus =
-            if (ytRes.thumbnailUploaded) "Uploaded to YouTube with Thumbnail! ${ytRes.shortsUrl}"
-            else "Uploaded to YouTube! ${ytRes.shortsUrl}"
+            when {
+              scheduledIso != null ->
+                "Scheduled for Peak IST (${ChannelRecipes.recommendedIstSlot(savedItem.aspect_ratio)})! ${ytRes.shortsUrl}"
+              ytRes.thumbnailUploaded -> "Uploaded to YouTube with Thumbnail! ${ytRes.shortsUrl}"
+              else -> "Uploaded to YouTube! ${ytRes.shortsUrl}"
+            }
         }.onFailure { err ->
           finalStatus = "Saved locally, YouTube auto-upload failed: ${err.message}"
         }
@@ -601,5 +616,40 @@ class VideoRenderEngine(
   ): String {
     val slug = topic.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32).ifBlank { "video" }
     return "${slug}_${durationSec}s_${ratio.replace(":", "x")}_${resolution}_${themeId}"
+  }
+
+  data class RenderWorkloadEstimate(
+    val durationSec: Int,
+    val chapterCount: Int,
+    val estimatedTtsCalls: Int,
+    val maxKeyframeCalls: Int,
+    val thumbnailCalls: Int,
+    val summaryLine: String,
+  )
+
+  companion object {
+    fun estimateRenderWorkload(
+      durationSec: Int,
+      narratedMode: Boolean,
+      useLockedTts: Boolean,
+    ): RenderWorkloadEstimate {
+      val chapters = GeminiRestClient.computeChapterDurations(durationSec)
+      val ttsCalls = if (narratedMode && useLockedTts) chapters.size else 0
+      val thumbCalls = if (narratedMode) 1 else 0
+      val summary =
+        buildList {
+          add("${chapters.size} Gemini Omni clip(s)")
+          if (ttsCalls > 0) add("$ttsCalls TTS voice track(s)")
+          if (narratedMode) add("up to ${chapters.size} AI keyframes + 1 thumbnail")
+        }.joinToString(" • ")
+      return RenderWorkloadEstimate(
+        durationSec = durationSec,
+        chapterCount = chapters.size,
+        estimatedTtsCalls = ttsCalls,
+        maxKeyframeCalls = if (narratedMode) chapters.size else 0,
+        thumbnailCalls = thumbCalls,
+        summaryLine = summary,
+      )
+    }
   }
 }

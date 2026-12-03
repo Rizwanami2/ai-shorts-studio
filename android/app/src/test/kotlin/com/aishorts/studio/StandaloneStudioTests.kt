@@ -8,6 +8,7 @@ import com.aishorts.studio.network.ScenePlan
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.UrlIngestService
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.service.VideoRenderEngine
 import com.aishorts.studio.ui.screens.LONG_DURATION_PRESETS
 import com.aishorts.studio.ui.screens.cycleDurationPreset
 import com.aishorts.studio.ui.screens.formatDurationLabel
@@ -15,6 +16,7 @@ import com.aishorts.studio.util.GitHubUpdater
 import com.aishorts.studio.util.VideoUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -316,23 +318,23 @@ class StandaloneStudioTests {
     assertEquals(15, p15.durationSeconds)
     assertEquals(3, p15.sceneCount)
     assertEquals(listOf(15), p15.chapterDurations)
-    assertTrue(p15.totalWordBudget in 30..45)
+    assertTrue(p15.totalWordBudget in 28..38)
 
     val p30 = AiTextClient.computeDurationScriptProfile(30)
     assertEquals(30, p30.durationSeconds)
     assertEquals(2, p30.sceneCount)
     assertEquals(listOf(15, 15), p30.chapterDurations)
     assertEquals(p30.wordsPerScene.sum(), p30.totalWordBudget)
-    assertTrue(p30.totalWordBudget in 65..85)
+    assertTrue(p30.totalWordBudget in 58..72)
 
     val p120 = AiTextClient.computeDurationScriptProfile(120)
     assertEquals(8, p120.sceneCount)
-    assertTrue(p120.totalWordBudget in 250..320)
+    assertTrue(p120.totalWordBudget in 220..275)
 
     val p600 = AiTextClient.computeDurationScriptProfile(600)
     assertEquals(40, p600.sceneCount)
     assertEquals(600, p600.chapterDurations.sum())
-    assertTrue(p600.totalWordBudget in 1350..1680)
+    assertTrue(p600.totalWordBudget in 1200..1380)
   }
 
   @Test
@@ -396,5 +398,37 @@ class StandaloneStudioTests {
     assertEquals(1100, mixed[0].toInt())
     assertEquals(1900, mixed[1].toInt())
     assertEquals(32767, mixed[2].toInt())
+
+    // When voice exceeds maxSamples, trailing edge fades smoothly to 0
+    val truncatedFade =
+      VideoUtil.mixPcmTracks(
+        voice = shortArrayOf(10000, 10000, 10000, 10000, 10000),
+        bed = ShortArray(0),
+        maxSamples = 3,
+      )
+    assertEquals(3, truncatedFade.size)
+    assertEquals(0, truncatedFade[2].toInt())
+  }
+
+  @Test
+  fun peakIstPublishAtAndRenderEstimateWorkCleanly() {
+    val noonUtc = Instant.parse("2026-12-03T12:00:00Z")
+    // 5:30 AM IST = 00:00 UTC -> next day when already 12:00 UTC
+    assertEquals(
+      "2026-12-04T00:00:00Z",
+      YouTubeClient.computeNextPeakIstPublishAtIso("9:16", nowUtc = noonUtc),
+    )
+    // 6:30 AM IST = 01:00 UTC + dayOffset=1
+    assertEquals(
+      "2026-12-05T01:00:00Z",
+      YouTubeClient.computeNextPeakIstPublishAtIso("16:9", nowUtc = noonUtc, dayOffset = 1),
+    )
+
+    val est = VideoRenderEngine.estimateRenderWorkload(durationSec = 600, narratedMode = true, useLockedTts = true)
+    assertEquals(40, est.chapterCount)
+    assertEquals(40, est.estimatedTtsCalls)
+    assertEquals(40, est.maxKeyframeCalls)
+    assertEquals(1, est.thumbnailCalls)
+    assertTrue(est.summaryLine.contains("40 Gemini Omni clip(s)"))
   }
 }

@@ -29,6 +29,10 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
 class YouTubeClient(private val preferences: AppPreferences) {
@@ -83,6 +87,39 @@ class YouTubeClient(private val preferences: AppPreferences) {
         .filter { it.isNotBlank() }
         .joinToString("\n\n")
         .take(5000)
+    }
+
+    /**
+     * Computes an upcoming YouTube scheduled publishAt UTC timestamp matching Peak IST slots:
+     * - 5:30 AM IST = 00:00 UTC (Shorts / vertical)
+     * - 6:30 AM IST = 01:00 UTC (16:9 widescreen)
+     * Ensures at least 30 minutes lead time per YouTube Data API requirements.
+     */
+    fun computeNextPeakIstPublishAtIso(
+      aspectRatio: String,
+      nowUtc: Instant = Instant.now(),
+      dayOffset: Int = 0,
+    ): String {
+      val utcHour = if (aspectRatio == "16:9") 1 else 0
+      val zdtNow = nowUtc.atZone(ZoneOffset.UTC)
+      var candidate =
+        ZonedDateTime.of(
+          zdtNow.year,
+          zdtNow.monthValue,
+          zdtNow.dayOfMonth,
+          utcHour,
+          0,
+          0,
+          0,
+          ZoneOffset.UTC,
+        )
+      if (!candidate.toInstant().isAfter(nowUtc.plus(30, ChronoUnit.MINUTES))) {
+        candidate = candidate.plusDays(1)
+      }
+      if (dayOffset > 0) {
+        candidate = candidate.plusDays(dayOffset.toLong())
+      }
+      return candidate.toInstant().toString()
     }
 
     fun computeMedian(values: List<Long>): Long {
@@ -234,6 +271,7 @@ class YouTubeClient(private val preferences: AppPreferences) {
     privacyStatus: String,
     isShort: Boolean = true,
     thumbnailFile: File? = null,
+    publishAtIso: String? = null,
   ): Result<YouTubeUploadResult> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -247,6 +285,10 @@ class YouTubeClient(private val preferences: AppPreferences) {
         }
 
         val finalDesc = buildUploadDescription(description, cleanTags, title, isShort)
+        val cleanPublishAt = publishAtIso?.trim()?.takeIf { it.isNotEmpty() }
+        val effectivePrivacy =
+          if (cleanPublishAt != null) "private"
+          else privacyStatus
 
         val metadata =
           JSONObject().apply {
@@ -262,8 +304,11 @@ class YouTubeClient(private val preferences: AppPreferences) {
             put(
               "status",
               JSONObject().apply {
-                put("privacyStatus", privacyStatus)
+                put("privacyStatus", effectivePrivacy)
                 put("selfDeclaredMadeForKids", false)
+                if (cleanPublishAt != null) {
+                  put("publishAt", cleanPublishAt)
+                }
               },
             )
           }
