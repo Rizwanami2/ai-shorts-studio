@@ -1,8 +1,11 @@
 package com.aishorts.studio.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -17,16 +20,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -37,6 +43,7 @@ import com.aishorts.studio.network.AiTextClient
 import com.aishorts.studio.network.AppUpdateInfo
 import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.screens.GrowthScreen
 import com.aishorts.studio.ui.screens.LibraryScreen
 import com.aishorts.studio.ui.screens.SettingsScreen
@@ -46,7 +53,7 @@ import com.aishorts.studio.util.MediaHelper
 import java.io.File
 
 private enum class AppTab(val label: String) {
-  STUDIO("Studio"),
+  STUDIO("Create"),
   GROWTH("Growth"),
   LIBRARY("Library"),
   SETTINGS("Settings"),
@@ -93,43 +100,77 @@ fun AppNavigation() {
   }
 
   Scaffold(
+    containerColor = MaterialTheme.colorScheme.background,
     topBar = {
       TopAppBar(
+        colors =
+          TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+          ),
         title = {
-          Text(
-            when (currentTab) {
-              AppTab.STUDIO -> "AI Shorts Studio"
-              AppTab.GROWTH -> "Channel Growth & AI"
-              AppTab.LIBRARY -> "My Shorts"
-              AppTab.SETTINGS -> "Studio Settings"
-            }
-          )
-        }
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text =
+                when (currentTab) {
+                  AppTab.STUDIO -> "AI Shorts Studio"
+                  AppTab.GROWTH -> "Growth"
+                  AppTab.LIBRARY -> "Library"
+                  AppTab.SETTINGS -> "Settings"
+                },
+              style = MaterialTheme.typography.headlineSmall,
+            )
+            StatusPill(
+              text =
+                if (startupUpdateInfo?.isUpdateAvailable == true) startupUpdateInfo!!.tagName
+                else "Cloud",
+              positive = true,
+            )
+          }
+        },
       )
     },
     bottomBar = {
-      NavigationBar {
+      NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface,
+      ) {
+        val navColors =
+          NavigationBarItemDefaults.colors(
+            selectedIconColor = MaterialTheme.colorScheme.primary,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         NavigationBarItem(
           selected = currentTab == AppTab.STUDIO,
           onClick = { currentTab = AppTab.STUDIO },
+          colors = navColors,
           icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
           label = { Text(AppTab.STUDIO.label) },
         )
         NavigationBarItem(
           selected = currentTab == AppTab.GROWTH,
           onClick = { currentTab = AppTab.GROWTH },
+          colors = navColors,
           icon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null) },
           label = { Text(AppTab.GROWTH.label) },
         )
         NavigationBarItem(
           selected = currentTab == AppTab.LIBRARY,
           onClick = { currentTab = AppTab.LIBRARY },
+          colors = navColors,
           icon = { Icon(Icons.Default.VideoLibrary, contentDescription = null) },
           label = { Text(AppTab.LIBRARY.label) },
         )
         NavigationBarItem(
           selected = currentTab == AppTab.SETTINGS,
           onClick = { currentTab = AppTab.SETTINGS },
+          colors = navColors,
           icon = { Icon(Icons.Default.Settings, contentDescription = null) },
           label = { Text(AppTab.SETTINGS.label) },
         )

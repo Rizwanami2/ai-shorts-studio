@@ -2,6 +2,7 @@ package com.aishorts.studio.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,21 +10,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -32,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +54,9 @@ import com.aishorts.studio.network.AiTextProvider
 import com.aishorts.studio.network.AppUpdateInfo
 import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.ui.components.ExpandableSectionCard
+import com.aishorts.studio.ui.components.StatusPill
+import com.aishorts.studio.ui.components.StudioCard
 import com.aishorts.studio.util.GitHubUpdater
 import com.aishorts.studio.util.MediaHelper
 import kotlinx.coroutines.launch
@@ -67,7 +74,18 @@ fun SettingsScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  // GitHub Auto-Updater state
+  var apiKeyInput by remember { mutableStateOf(preferences.getGeminiApiKey()) }
+  var keyStatus by remember {
+    mutableStateOf(
+      if (preferences.getGeminiApiKey().isNotEmpty()) {
+        "Saved (${AppPreferences.maskApiKey(preferences.getGeminiApiKey())})"
+      } else {
+        "No key configured"
+      }
+    )
+  }
+  var isTestingKey by remember { mutableStateOf(false) }
+
   var githubRepoInput by remember { mutableStateOf(preferences.getGitHubRepo()) }
   var autoCheckUpdates by remember { mutableStateOf(preferences.isAutoCheckUpdates()) }
   var autoDownloadUpdates by remember { mutableStateOf(preferences.isAutoDownloadUpdates()) }
@@ -76,42 +94,24 @@ fun SettingsScreen(
   var downloadProgress by remember { mutableIntStateOf(0) }
   var updateInfo by remember { mutableStateOf(pendingUpdateInfo) }
   var downloadedApk by remember { mutableStateOf(pendingApkFile) }
-  var updateStatus by remember {
-    mutableStateOf(
-      if (preferences.getGitHubRepo().isBlank()) {
-        "Set your GitHub repo (owner/repo) once published to enable one-click / auto updates."
-      } else {
-        "Configured repo: ${preferences.getGitHubRepo()}"
-      }
-    )
-  }
+  var updateStatus by remember { mutableStateOf("") }
 
-  // Gemini API Key
-  var apiKeyInput by remember { mutableStateOf(preferences.getGeminiApiKey()) }
-  var keyStatus by remember {
-    mutableStateOf("Saved key: ${AppPreferences.maskApiKey(preferences.getGeminiApiKey())}")
-  }
-  var isTestingKey by remember { mutableStateOf(false) }
-
-  // Extra Text AI Provider
-  var selectedProvider by remember { mutableStateOf(preferences.getTextProvider()) }
-  var extraProviderKey by remember { mutableStateOf(preferences.getProviderApiKey(selectedProvider)) }
-  var customTextModel by remember { mutableStateOf(preferences.getCustomTextModel()) }
-  var providerStatus by remember { mutableStateOf("") }
-
-  // Channel Strategy & Brand
-  var brandLabelInput by remember { mutableStateOf(preferences.getBrandLabel()) }
-  var nicheInput by remember { mutableStateOf(preferences.getChannelNiche()) }
-  var audienceInput by remember { mutableStateOf(preferences.getTargetAudience()) }
-  var blockedInput by remember { mutableStateOf(preferences.getBlockedTopics()) }
-  var strategyStatus by remember { mutableStateOf("") }
-
-  // YouTube Public API Key + OAuth
-  var ytPublicKeyInput by remember { mutableStateOf(preferences.getYouTubePublicApiKey()) }
   var ytStatus by remember { mutableStateOf(youTubeClient.getStatus()) }
+  var showPasteSecrets by remember { mutableStateOf(false) }
   var secretsJsonInput by remember { mutableStateOf("") }
   var ytMessage by remember { mutableStateOf("") }
   var isConnectingYt by remember { mutableStateOf(false) }
+  var brandLabelInput by remember { mutableStateOf(preferences.getBrandLabel()) }
+
+  var selectedProvider by remember { mutableStateOf(preferences.getTextProvider()) }
+  var extraProviderKey by remember { mutableStateOf(preferences.getProviderApiKey(selectedProvider)) }
+  var customTextModel by remember { mutableStateOf(preferences.getCustomTextModel()) }
+  var ytPublicKeyInput by remember { mutableStateOf(preferences.getYouTubePublicApiKey()) }
+  var advancedStatus by remember { mutableStateOf("") }
+
+  var nicheInput by remember { mutableStateOf(preferences.getChannelNiche()) }
+  var audienceInput by remember { mutableStateOf(preferences.getTargetAudience()) }
+  var blockedInput by remember { mutableStateOf(preferences.getBlockedTopics()) }
 
   val secretsFilePicker =
     rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -119,8 +119,11 @@ fun SettingsScreen(
         scope.launch {
           MediaHelper.readTextFromUri(context, uri)
             .onSuccess { content ->
-              secretsJsonInput = content
-              ytMessage = "Loaded file. Tap Save JSON below."
+              runCatching {
+                youTubeClient.saveClientSecrets(content)
+                ytStatus = youTubeClient.getStatus()
+                ytMessage = "Imported client_secrets.json! Tap Connect."
+              }.onFailure { err -> ytMessage = "Invalid OAuth JSON: ${err.message}" }
             }
             .onFailure { err -> ytMessage = "Failed to read file: ${err.message}" }
         }
@@ -130,7 +133,7 @@ fun SettingsScreen(
   val startApkDownload: (AppUpdateInfo) -> Unit = { info ->
     val dlUrl = info.apkDownloadUrl
     if (dlUrl == null) {
-      updateStatus = "Release ${info.tagName} has no .apk asset attached."
+      updateStatus = "Release ${info.tagName} has no .apk asset."
     } else {
       scope.launch {
         isDownloadingApk = true
@@ -144,7 +147,7 @@ fun SettingsScreen(
         ).onSuccess { file ->
           downloadedApk = file
           onUpdateStateChanged(info, file)
-          updateStatus = "Downloaded ${info.tagName}! Tap Install Update below."
+          updateStatus = "Downloaded ${info.tagName}. Ready to install!"
           if (GitHubUpdater.canInstallPackages(context)) {
             GitHubUpdater.launchApkInstaller(context, file)
           }
@@ -160,518 +163,488 @@ fun SettingsScreen(
     modifier =
       Modifier.fillMaxSize()
         .verticalScroll(rememberScrollState())
-        .padding(16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp),
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. GitHub Auto-Update Card
-    Card(
-      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-      modifier = Modifier.fillMaxWidth(),
+    // Clean Connection Status Header Pills
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Default.SystemUpdate, contentDescription = null)
-          Spacer(Modifier.width(8.dp))
-          Text(
-            "App Auto-Update (GitHub Releases)",
-            style = MaterialTheme.typography.titleMedium,
-          )
-        }
-        Text(
-          "Current version: v${BuildConfig.VERSION_NAME}. Save your GitHub repository below — whenever you publish a new GitHub Release with an .apk file, the app will detect & download updates automatically.",
-          style = MaterialTheme.typography.bodySmall,
-        )
-
-        OutlinedTextField(
-          value = githubRepoInput,
-          onValueChange = { githubRepoInput = it },
-          label = { Text("GitHub Repo (owner/repo or URL)") },
-          placeholder = { Text("e.g. username/ai-shorts-studio") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          OutlinedButton(
-            onClick = {
-              val trimmed = githubRepoInput.trim()
-              if (trimmed.isEmpty()) {
-                preferences.setGitHubRepo("")
-                updateInfo = null
-                downloadedApk = null
-                onUpdateStateChanged(null, null)
-                updateStatus = "Cleared GitHub update repo."
-              } else {
-                val slug = GitHubUpdater.normalizeRepoSlug(trimmed)
-                if (slug == null) {
-                  updateStatus = "Invalid repo format. Use owner/repo or https://github.com/owner/repo"
-                } else {
-                  githubRepoInput = slug
-                  preferences.setGitHubRepo(slug)
-                  updateStatus = "Saved repo: $slug. Ready for GitHub Releases!"
-                }
-              }
-            },
-            enabled = !isCheckingUpdate && !isDownloadingApk,
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("Save Repo")
-          }
-
-          Button(
-            onClick = {
-              val slug = GitHubUpdater.normalizeRepoSlug(githubRepoInput)
-              if (slug == null) {
-                updateStatus = "Enter a valid GitHub repo (owner/repo) first."
-                return@Button
-              }
-              githubRepoInput = slug
-              preferences.setGitHubRepo(slug)
-              scope.launch {
-                isCheckingUpdate = true
-                updateStatus = "Checking latest GitHub release for $slug..."
-                GitHubUpdater.checkLatestRelease(slug, BuildConfig.VERSION_NAME)
-                  .onSuccess { info ->
-                    updateInfo = info
-                    onUpdateStateChanged(info, downloadedApk)
-                    if (!info.isUpdateAvailable) {
-                      updateStatus = "You are up to date (v${BuildConfig.VERSION_NAME}, latest: ${info.tagName})."
-                    } else {
-                      updateStatus = "New update found: ${info.tagName} (${info.releaseName})"
-                      if (autoDownloadUpdates && info.apkDownloadUrl != null) {
-                        startApkDownload(info)
-                      }
-                    }
-                  }
-                  .onFailure { err ->
-                    updateStatus = err.message ?: "Update check failed."
-                  }
-                isCheckingUpdate = false
-              }
-            },
-            enabled = !isCheckingUpdate && !isDownloadingApk && githubRepoInput.isNotBlank(),
-            modifier = Modifier.weight(1f),
-          ) {
-            Text(if (isCheckingUpdate) "Checking..." else "Check Update")
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text("Auto-check on app launch", style = MaterialTheme.typography.bodySmall)
-          Switch(
-            checked = autoCheckUpdates,
-            onCheckedChange = {
-              autoCheckUpdates = it
-              preferences.setAutoCheckUpdates(it)
-            },
-          )
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text("Auto-download APK when released", style = MaterialTheme.typography.bodySmall)
-          Switch(
-            checked = autoDownloadUpdates,
-            onCheckedChange = {
-              autoDownloadUpdates = it
-              preferences.setAutoDownloadUpdates(it)
-            },
-          )
-        }
-
-        if (isDownloadingApk) {
-          LinearProgressIndicator(
-            progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-
-        Text(updateStatus, style = MaterialTheme.typography.bodySmall)
-
-        updateInfo?.takeIf { it.isUpdateAvailable }?.let { info ->
-          Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text(
-                "Release ${info.tagName} Available",
-                style = MaterialTheme.typography.titleSmall,
-              )
-              Text(
-                info.releaseNotes.take(280),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              if (info.apkSizeBytes > 0L) {
-                Text(
-                  "APK: ${info.apkName} (${String.format("%.1f", info.apkSizeBytes / (1024f * 1024f))} MB)",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-              }
-              if (!GitHubUpdater.canInstallPackages(context)) {
-                OutlinedButton(
-                  onClick = { GitHubUpdater.openInstallPermissionSettings(context) },
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Text("Allow Install Unknown Apps (Required Once)")
-                }
-              }
-              val readyFile = downloadedApk
-              if (readyFile != null && readyFile.exists()) {
-                Button(
-                  onClick = {
-                    if (!GitHubUpdater.canInstallPackages(context)) {
-                      GitHubUpdater.openInstallPermissionSettings(context)
-                    } else {
-                      GitHubUpdater.launchApkInstaller(context, readyFile)
-                        .onFailure { err -> updateStatus = "Install error: ${err.message}" }
-                    }
-                  },
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Text("Install Update (${info.tagName})")
-                }
-              } else if (info.apkDownloadUrl != null) {
-                Button(
-                  onClick = { startApkDownload(info) },
-                  enabled = !isDownloadingApk,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Icon(Icons.Default.Download, contentDescription = null)
-                  Spacer(Modifier.width(6.dp))
-                  Text(if (isDownloadingApk) "Downloading $downloadProgress%..." else "Download & Install APK")
-                }
-              } else {
-                OutlinedButton(
-                  onClick = { MediaHelper.openUrlInBrowser(context, info.htmlUrl) },
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Text("Open Release on GitHub")
-                }
-              }
-            }
-          }
-        }
-      }
+      StatusPill(
+        text = if (preferences.getGeminiApiKey().isNotEmpty()) "Gemini Ready" else "Gemini Needed",
+        positive = preferences.getGeminiApiKey().isNotEmpty(),
+      )
+      StatusPill(
+        text = if (ytStatus.isAuthorized) "YouTube: ${ytStatus.channelTitle ?: "OK"}" else "YouTube Offline",
+        positive = if (ytStatus.isAuthorized) true else null,
+      )
+      StatusPill(text = "v${BuildConfig.VERSION_NAME}")
     }
 
-    // 2. Gemini API Key Card
-    Card(modifier = Modifier.fillMaxWidth()) {
-      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Standalone Gemini API Key", style = MaterialTheme.typography.titleMedium)
-        Text(
-          "Calls Gemini directly from this phone (no backend server required). Get a key from Google AI Studio.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        OutlinedTextField(
-          value = apiKeyInput,
-          onValueChange = { apiKeyInput = it },
-          label = { Text("GEMINI_API_KEY") },
-          visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          OutlinedButton(
-            onClick = {
-              preferences.setGeminiApiKey(apiKeyInput)
-              keyStatus = "Saved key: ${AppPreferences.maskApiKey(apiKeyInput)}"
-            },
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("Save Key")
-          }
-
-          Button(
-            onClick = {
-              preferences.setGeminiApiKey(apiKeyInput)
-              scope.launch {
-                isTestingKey = true
-                keyStatus = "Testing Gemini API..."
-                val res = gemini.testApiKey(apiKeyInput)
-                keyStatus =
-                  res.fold(
-                    onSuccess = { "$it (${AppPreferences.maskApiKey(apiKeyInput)})" },
-                    onFailure = { "Test failed: ${it.message}" },
-                  )
-                isTestingKey = false
-              }
-            },
-            enabled = !isTestingKey && apiKeyInput.isNotBlank(),
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(Icons.Default.Check, contentDescription = null)
-            Spacer(Modifier.width(4.dp))
-            Text(if (isTestingKey) "Testing..." else "Test Key")
-          }
-        }
-
-        Text(keyStatus, style = MaterialTheme.typography.bodySmall)
-        Text(
-          "Models: ${GeminiRestClient.MODEL_SCRIPT}, ${GeminiRestClient.MODEL_VIDEO} " +
-            "(100% cloud generation — light on phone CPU/RAM)",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    // 1. Primary AI API Key
+    StudioCard(highlighted = true) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text("Gemini Cloud API Key", style = MaterialTheme.typography.titleMedium)
       }
-    }
-
-    // 3. Optional Extra AI Script Provider
-    Card(modifier = Modifier.fillMaxWidth()) {
-      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("AI Script & Growth Text Provider", style = MaterialTheme.typography.titleMedium)
-        Text(
-          "Use Gemini (default) or optionally use OpenAI / OpenRouter / DeepSeek for scripts, SEO, and comment replies.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          AiTextProvider.entries.forEach { p ->
-            FilterChip(
-              selected = selectedProvider == p,
-              onClick = {
-                selectedProvider = p
-                preferences.setTextProvider(p)
-                extraProviderKey = preferences.getProviderApiKey(p)
-                providerStatus = "Active text provider: ${p.label}"
-              },
-              label = { Text(p.label) },
-            )
-          }
-        }
-        if (selectedProvider != AiTextProvider.GEMINI) {
-          OutlinedTextField(
-            value = extraProviderKey,
-            onValueChange = { extraProviderKey = it },
-            label = { Text("${selectedProvider.label} API Key") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-        OutlinedTextField(
-          value = customTextModel,
-          onValueChange = { customTextModel = it },
-          label = { Text("Model Override (Opt, default: ${selectedProvider.defaultModel})") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+      OutlinedTextField(
+        value = apiKeyInput,
+        onValueChange = { apiKeyInput = it },
+        label = { Text("GEMINI_API_KEY") },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         OutlinedButton(
           onClick = {
-            if (selectedProvider != AiTextProvider.GEMINI) {
-              preferences.setProviderApiKey(selectedProvider, extraProviderKey)
-            }
-            preferences.setCustomTextModel(customTextModel)
-            providerStatus = "Saved ${selectedProvider.label} script settings."
+            preferences.setGeminiApiKey(apiKeyInput)
+            keyStatus = "Saved (${AppPreferences.maskApiKey(apiKeyInput)})"
           },
-          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
         ) {
-          Text("Save Text Provider Settings")
+          Text("Save")
         }
-        if (providerStatus.isNotEmpty()) {
-          Text(providerStatus, style = MaterialTheme.typography.bodySmall)
+        Button(
+          onClick = {
+            preferences.setGeminiApiKey(apiKeyInput)
+            scope.launch {
+              isTestingKey = true
+              keyStatus = "Testing..."
+              val res = gemini.testApiKey(apiKeyInput)
+              keyStatus =
+                res.fold(
+                  onSuccess = { "Verified (${AppPreferences.maskApiKey(apiKeyInput)})" },
+                  onFailure = { "Error: ${it.message}" },
+                )
+              isTestingKey = false
+            }
+          },
+          enabled = !isTestingKey && apiKeyInput.isNotBlank(),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(if (isTestingKey) "Testing..." else "Verify")
         }
       }
+      Text(
+        keyStatus,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
 
-    // 4. Channel Strategy & Brand Profile
-    Card(modifier = Modifier.fillMaxWidth()) {
-      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Channel Brand & Strategy Profile", style = MaterialTheme.typography.titleMedium)
+    // 2. YouTube Channel & Brand (Clean Collapsible Section)
+    ExpandableSectionCard(
+      title = "YouTube & Brand Stamp",
+      subtitle = ytStatus.channelTitle ?: if (ytStatus.hasClientSecrets) "OAuth ready to connect" else "Connect for direct uploads",
+      icon = Icons.Default.CloudUpload,
+      initiallyExpanded = !ytStatus.isAuthorized,
+      badge = {
+        StatusPill(
+          text = if (ytStatus.isAuthorized) "Connected" else "Setup",
+          positive = if (ytStatus.isAuthorized) true else null,
+        )
+      },
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         OutlinedTextField(
           value = brandLabelInput,
           onValueChange = { brandLabelInput = it },
-          label = { Text("Cover PNG Brand Stamp (e.g. LOST RELICS)") },
+          label = { Text("Cover Brand Stamp") },
           singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = nicheInput,
-          onValueChange = { nicheInput = it },
-          label = { Text("Channel Niche (e.g. Ancient Mysteries, AI Tools)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = audienceInput,
-          onValueChange = { audienceInput = it },
-          label = { Text("Target Audience") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = blockedInput,
-          onValueChange = { blockedInput = it },
-          label = { Text("Blocked / Avoid Topics") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.weight(1f),
         )
         OutlinedButton(
           onClick = {
             preferences.setBrandLabel(brandLabelInput)
-            preferences.setChannelNiche(nicheInput)
-            preferences.setTargetAudience(audienceInput)
-            preferences.setBlockedTopics(blockedInput)
-            strategyStatus = "Saved Brand Stamp & Channel Strategy."
+            ytMessage = "Saved brand stamp."
           },
+          shape = RoundedCornerShape(12.dp),
+        ) {
+          Text("Save")
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = { secretsFilePicker.launch("*/*") },
+          enabled = !isConnectingYt,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("OAuth JSON")
+        }
+        Button(
+          onClick = {
+            scope.launch {
+              isConnectingYt = true
+              ytMessage = "Opening Google sign-in..."
+              val res = youTubeClient.connectYouTubeAccount(context)
+              ytStatus = youTubeClient.getStatus()
+              ytMessage =
+                res.fold(
+                  onSuccess = { channel -> "Connected: $channel" },
+                  onFailure = { err -> "Failed: ${err.message}" },
+                )
+              isConnectingYt = false
+            }
+          },
+          enabled = !isConnectingYt && ytStatus.hasClientSecrets,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(if (isConnectingYt) "..." else "Connect")
+        }
+      }
+
+      TextButton(onClick = { showPasteSecrets = !showPasteSecrets }) {
+        Text(if (showPasteSecrets) "Hide Manual JSON Paste" else "Or Paste OAuth JSON Manually")
+      }
+
+      AnimatedVisibility(visible = showPasteSecrets) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedTextField(
+            value = secretsJsonInput,
+            onValueChange = { secretsJsonInput = it },
+            label = { Text("client_secrets.json") },
+            minLines = 3,
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedButton(
+            onClick = {
+              runCatching {
+                youTubeClient.saveClientSecrets(secretsJsonInput)
+                secretsJsonInput = ""
+                showPasteSecrets = false
+                ytStatus = youTubeClient.getStatus()
+                ytMessage = "Saved OAuth JSON."
+              }.onFailure { err -> ytMessage = "Invalid JSON: ${err.message}" }
+            },
+            enabled = secretsJsonInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Save JSON")
+          }
+        }
+      }
+
+      if (ytStatus.isAuthorized) {
+        OutlinedButton(
+          onClick = {
+            preferences.clearYouTubeAuth()
+            ytStatus = youTubeClient.getStatus()
+            ytMessage = "Disconnected YouTube."
+          },
+          shape = RoundedCornerShape(12.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Text("Save Brand & Strategy")
+          Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Disconnect YouTube")
         }
-        if (strategyStatus.isNotEmpty()) {
-          Text(strategyStatus, style = MaterialTheme.typography.bodySmall)
+      }
+
+      if (ytMessage.isNotEmpty()) {
+        Text(ytMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+      }
+    }
+
+    // 3. GitHub Auto-Update (Clean Collapsible Section)
+    ExpandableSectionCard(
+      title = "App Auto-Update",
+      subtitle = githubRepoInput.ifBlank { "Set GitHub repo" },
+      icon = Icons.Default.SystemUpdate,
+      initiallyExpanded = updateInfo?.isUpdateAvailable == true,
+      badge = {
+        val avail = updateInfo?.isUpdateAvailable == true
+        StatusPill(
+          text = if (avail) updateInfo!!.tagName else "v${BuildConfig.VERSION_NAME}",
+          positive = if (avail) true else null,
+        )
+      },
+    ) {
+      OutlinedTextField(
+        value = githubRepoInput,
+        onValueChange = { githubRepoInput = it },
+        label = { Text("GitHub Repo (owner/repo)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            val trimmed = githubRepoInput.trim()
+            if (trimmed.isEmpty()) {
+              preferences.setGitHubRepo("")
+              updateInfo = null
+              downloadedApk = null
+              onUpdateStateChanged(null, null)
+              updateStatus = "Cleared repo."
+            } else {
+              val slug = GitHubUpdater.normalizeRepoSlug(trimmed)
+              if (slug == null) {
+                updateStatus = "Invalid format (use owner/repo)."
+              } else {
+                githubRepoInput = slug
+                preferences.setGitHubRepo(slug)
+                updateStatus = "Saved $slug."
+              }
+            }
+          },
+          enabled = !isCheckingUpdate && !isDownloadingApk,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text("Save")
+        }
+        Button(
+          onClick = {
+            val slug = GitHubUpdater.normalizeRepoSlug(githubRepoInput)
+            if (slug == null) {
+              updateStatus = "Enter valid owner/repo."
+              return@Button
+            }
+            githubRepoInput = slug
+            preferences.setGitHubRepo(slug)
+            scope.launch {
+              isCheckingUpdate = true
+              updateStatus = "Checking GitHub Releases..."
+              GitHubUpdater.checkLatestRelease(slug, BuildConfig.VERSION_NAME)
+                .onSuccess { info ->
+                  updateInfo = info
+                  onUpdateStateChanged(info, downloadedApk)
+                  if (!info.isUpdateAvailable) {
+                    updateStatus = "Up to date (latest: ${info.tagName})."
+                  } else {
+                    updateStatus = "Found ${info.tagName}!"
+                    if (autoDownloadUpdates && info.apkDownloadUrl != null) {
+                      startApkDownload(info)
+                    }
+                  }
+                }
+                .onFailure { err -> updateStatus = err.message ?: "Check failed." }
+              isCheckingUpdate = false
+            }
+          },
+          enabled = !isCheckingUpdate && !isDownloadingApk && githubRepoInput.isNotBlank(),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text(if (isCheckingUpdate) "Checking..." else "Check Now")
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("Auto-check on launch", style = MaterialTheme.typography.bodySmall)
+        Switch(
+          checked = autoCheckUpdates,
+          onCheckedChange = {
+            autoCheckUpdates = it
+            preferences.setAutoCheckUpdates(it)
+          },
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("Auto-download APK updates", style = MaterialTheme.typography.bodySmall)
+        Switch(
+          checked = autoDownloadUpdates,
+          onCheckedChange = {
+            autoDownloadUpdates = it
+            preferences.setAutoDownloadUpdates(it)
+          },
+        )
+      }
+
+      if (isDownloadingApk) {
+        LinearProgressIndicator(
+          progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+
+      if (updateStatus.isNotEmpty()) {
+        Text(updateStatus, style = MaterialTheme.typography.bodySmall)
+      }
+
+      updateInfo?.takeIf { it.isUpdateAvailable }?.let { info ->
+        if (!GitHubUpdater.canInstallPackages(context)) {
+          OutlinedButton(
+            onClick = { GitHubUpdater.openInstallPermissionSettings(context) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Allow Install Unknown Apps")
+          }
+        }
+        val readyFile = downloadedApk
+        if (readyFile != null && readyFile.exists()) {
+          Button(
+            onClick = {
+              if (!GitHubUpdater.canInstallPackages(context)) {
+                GitHubUpdater.openInstallPermissionSettings(context)
+              } else {
+                GitHubUpdater.launchApkInstaller(context, readyFile)
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Install Update (${info.tagName})")
+          }
+        } else if (info.apkDownloadUrl != null) {
+          Button(
+            onClick = { startApkDownload(info) },
+            enabled = !isDownloadingApk,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (isDownloadingApk) "$downloadProgress%..." else "Download ${info.tagName}")
+          }
+        } else {
+          OutlinedButton(
+            onClick = { MediaHelper.openUrlInBrowser(context, info.htmlUrl) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Open GitHub Release")
+          }
         }
       }
     }
 
-    // 5. YouTube Data API v3 Card
-    Card(modifier = Modifier.fillMaxWidth()) {
-      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("YouTube Data API v3 (On-Device)", style = MaterialTheme.typography.titleMedium)
-        Text(
-          "Connect Desktop OAuth client_secrets.json for uploads, comments, and channel stats (or add a YouTube Public API Key below for Outlier Radar scans).",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    // 4. Optional Strategy & Advanced AI Providers (collapsed cleanly by default)
+    ExpandableSectionCard(
+      title = "Advanced AI & Channel Strategy",
+      subtitle = "Optional OpenAI/OpenRouter/DeepSeek, Niche & Public YT Key",
+      icon = Icons.Default.Tune,
+      initiallyExpanded = false,
+    ) {
+      Text("Script AI Provider", style = MaterialTheme.typography.titleSmall)
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        AiTextProvider.entries.forEach { p ->
+          FilterChip(
+            selected = selectedProvider == p,
+            onClick = {
+              selectedProvider = p
+              preferences.setTextProvider(p)
+              extraProviderKey = preferences.getProviderApiKey(p)
+            },
+            label = { Text(p.label) },
+          )
+        }
+      }
 
+      if (selectedProvider != AiTextProvider.GEMINI) {
         OutlinedTextField(
-          value = ytPublicKeyInput,
-          onValueChange = { ytPublicKeyInput = it },
-          label = { Text("YouTube Public Data API Key (Opt for Outlier Radar)") },
+          value = extraProviderKey,
+          onValueChange = { extraProviderKey = it },
+          label = { Text("${selectedProvider.label} Key") },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedButton(
-          onClick = {
-            preferences.setYouTubePublicApiKey(ytPublicKeyInput)
-            ytMessage = "Saved YouTube Public API Key."
-          },
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Text("Save YouTube API Key")
-        }
+      }
 
+      OutlinedTextField(
+        value = customTextModel,
+        onValueChange = { customTextModel = it },
+        label = { Text("Model Override (Default: ${selectedProvider.defaultModel})") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      OutlinedTextField(
+        value = ytPublicKeyInput,
+        onValueChange = { ytPublicKeyInput = it },
+        label = { Text("YouTube Public API Key (Opt for Outliers)") },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      OutlinedTextField(
+        value = nicheInput,
+        onValueChange = { nicheInput = it },
+        label = { Text("Channel Niche") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      OutlinedTextField(
+        value = audienceInput,
+        onValueChange = { audienceInput = it },
+        label = { Text("Target Audience") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      OutlinedTextField(
+        value = blockedInput,
+        onValueChange = { blockedInput = it },
+        label = { Text("Avoid Topics") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      Button(
+        onClick = {
+          if (selectedProvider != AiTextProvider.GEMINI) {
+            preferences.setProviderApiKey(selectedProvider, extraProviderKey)
+          }
+          preferences.setCustomTextModel(customTextModel)
+          preferences.setYouTubePublicApiKey(ytPublicKeyInput)
+          preferences.setChannelNiche(nicheInput)
+          preferences.setTargetAudience(audienceInput)
+          preferences.setBlockedTopics(blockedInput)
+          advancedStatus = "Saved advanced provider & channel settings."
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text("Save Advanced Settings")
+      }
+      if (advancedStatus.isNotEmpty()) {
         Text(
-          "OAuth JSON: ${if (ytStatus.hasClientSecrets) "Saved" else "Not configured"}",
+          advancedStatus,
           style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.secondary,
         )
-        Text(
-          if (ytStatus.isAuthorized) {
-            "YouTube Account: Connected${ytStatus.channelTitle?.let { " ($it)" } ?: ""}"
-          } else {
-            "YouTube Account: Not connected"
-          },
-          style = MaterialTheme.typography.bodySmall,
-        )
-
-        OutlinedButton(
-          onClick = { secretsFilePicker.launch("*/*") },
-          enabled = !isConnectingYt,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Icon(Icons.Default.FileOpen, contentDescription = null)
-          Spacer(Modifier.width(6.dp))
-          Text("Pick client_secrets.json")
-        }
-
-        OutlinedTextField(
-          value = secretsJsonInput,
-          onValueChange = { secretsJsonInput = it },
-          label = { Text("Or paste client_secrets.json content") },
-          minLines = 3,
-          maxLines = 6,
-          modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          OutlinedButton(
-            onClick = {
-              try {
-                youTubeClient.saveClientSecrets(secretsJsonInput)
-                secretsJsonInput = ""
-                ytStatus = youTubeClient.getStatus()
-                ytMessage = "Saved OAuth JSON on device."
-              } catch (e: Exception) {
-                ytMessage = "Invalid OAuth JSON: ${e.message}"
-              }
-            },
-            enabled = !isConnectingYt && secretsJsonInput.isNotBlank(),
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("Save JSON")
-          }
-
-          Button(
-            onClick = {
-              scope.launch {
-                isConnectingYt = true
-                ytMessage = "Opening Google sign-in in browser..."
-                val res = youTubeClient.connectYouTubeAccount(context)
-                ytStatus = youTubeClient.getStatus()
-                ytMessage =
-                  res.fold(
-                    onSuccess = { channel -> "Connected to YouTube channel: $channel" },
-                    onFailure = { err -> "Connect failed: ${err.message}" },
-                  )
-                isConnectingYt = false
-              }
-            },
-            enabled = !isConnectingYt && ytStatus.hasClientSecrets,
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(Icons.Default.Link, contentDescription = null)
-            Spacer(Modifier.width(4.dp))
-            Text(if (isConnectingYt) "Waiting..." else "Connect")
-          }
-        }
-
-        if (ytStatus.isAuthorized) {
-          OutlinedButton(
-            onClick = {
-              preferences.clearYouTubeAuth()
-              ytStatus = youTubeClient.getStatus()
-              ytMessage = "Disconnected YouTube account."
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Icon(Icons.Default.LinkOff, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Disconnect YouTube")
-          }
-        }
-
-        if (ytMessage.isNotEmpty()) {
-          Text(ytMessage, style = MaterialTheme.typography.bodySmall)
-        }
       }
     }
-
-    Spacer(Modifier.height(4.dp))
-    Text(
-      "AI Shorts Studio v${BuildConfig.VERSION_NAME} (Standalone Online)",
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
   }
 }

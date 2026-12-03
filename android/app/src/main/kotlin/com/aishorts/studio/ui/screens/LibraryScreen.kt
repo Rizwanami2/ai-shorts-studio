@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -36,10 +38,9 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,10 +62,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -76,6 +79,8 @@ import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.TranslationPack
 import com.aishorts.studio.network.VideoItem
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.ui.components.StatusPill
+import com.aishorts.studio.ui.components.StudioCard
 import com.aishorts.studio.util.CoverGenerator
 import com.aishorts.studio.util.MediaHelper
 import com.aishorts.studio.util.VideoUtil
@@ -117,8 +122,7 @@ fun LibraryScreen(
   var reviewedRights by remember { mutableStateOf(false) }
   var reviewedSyntheticDisclosure by remember { mutableStateOf(false) }
 
-  var showFeedPreviewDialog by remember { mutableStateOf(false) }
-  var showExportPackDialog by remember { mutableStateOf(false) }
+  var showPackageDialog by remember { mutableStateOf(false) }
   var showTranslateDialog by remember { mutableStateOf(false) }
   var selectedLangPair by remember { mutableStateOf(ChannelRecipes.TRANSLATION_LANGUAGES.first()) }
   var translationPack by remember { mutableStateOf<TranslationPack?>(null) }
@@ -206,7 +210,7 @@ fun LibraryScreen(
     modifier =
       Modifier.fillMaxSize()
         .verticalScroll(rememberScrollState())
-        .padding(16.dp),
+        .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Row(
@@ -214,11 +218,9 @@ fun LibraryScreen(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Text("On-Device Library (${videos.size})", style = MaterialTheme.typography.titleMedium)
-      OutlinedButton(onClick = { refreshLibrary() }, enabled = !isBusy) {
-        Icon(Icons.Default.Refresh, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text("Refresh")
+      Text("Library (${videos.size})", style = MaterialTheme.typography.titleLarge)
+      IconButton(onClick = { refreshLibrary() }, enabled = !isBusy) {
+        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
       }
     }
 
@@ -229,187 +231,227 @@ fun LibraryScreen(
     if (statusText.isNotEmpty()) {
       Text(
         text = statusText,
-        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
         style = MaterialTheme.typography.bodySmall,
       )
     }
 
     if (current != null) {
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(current.title, style = MaterialTheme.typography.titleMedium)
-          Text(
-            "${current.aspect_ratio} • ${current.duration_seconds}s • ${current.resolution} • Theme: ${current.template_used} • ${current.file_size_bytes / 1024} KB",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          if (current.recommended_ist_slot.isNotBlank()) {
-            Text(
-              "Peak Upload Slot: ${current.recommended_ist_slot}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
+      StudioCard(highlighted = true) {
+        Text(current.title, style = MaterialTheme.typography.titleMedium)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          StatusPill(text = current.aspect_ratio)
+          StatusPill(text = "${current.duration_seconds}s")
+          StatusPill(text = current.template_used)
+          if (current.youtube_url != null) {
+            StatusPill(text = "Published", positive = true)
+          }
+        }
+
+        val isWide = current.aspect_ratio == "16:9"
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(if (isWide) 210.dp else 320.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(Color.Black),
+          contentAlignment = Alignment.Center,
+        ) {
+          key(current.id, current.file_path) {
+            AndroidView(
+              modifier = Modifier.aspectRatio(if (isWide) 16f / 9f else 9f / 16f),
+              factory = { ctx ->
+                VideoView(ctx).apply {
+                  val controller = MediaController(ctx)
+                  controller.setAnchorView(this)
+                  setMediaController(controller)
+                  setVideoURI(Uri.fromFile(File(current.file_path)))
+                  setOnPreparedListener { mp ->
+                    mp.isLooping = true
+                    start()
+                  }
+                  setOnErrorListener { _, what, extra ->
+                    isError = true
+                    statusText = "Video playback error ($what/$extra)"
+                    true
+                  }
+                }
+              },
             )
           }
+        }
 
-          val isWide = current.aspect_ratio == "16:9"
-          Box(
-            modifier = Modifier.fillMaxWidth().height(if (isWide) 220.dp else 340.dp),
-            contentAlignment = Alignment.Center,
+        current.youtube_url?.let { ytUrl ->
+          TextButton(onClick = { MediaHelper.openUrlInBrowser(context, ytUrl) }) {
+            Text("Watch on YouTube ->")
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = { runWithStorageCheck(saveSelectedToMovies) },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f),
           ) {
-            key(current.id, current.file_path) {
-              AndroidView(
-                modifier = Modifier.aspectRatio(if (isWide) 16f / 9f else 9f / 16f),
-                factory = { ctx ->
-                  VideoView(ctx).apply {
-                    val controller = MediaController(ctx)
-                    controller.setAnchorView(this)
-                    setMediaController(controller)
-                    setVideoURI(Uri.fromFile(File(current.file_path)))
-                    setOnPreparedListener { mp ->
-                      mp.isLooping = true
-                      start()
-                    }
-                    setOnErrorListener { _, what, extra ->
-                      isError = true
-                      statusText = "Video playback error ($what/$extra)"
-                      true
-                    }
-                  }
-                },
-              )
-            }
+            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Save")
           }
 
-          current.youtube_url?.let { ytUrl ->
-            TextButton(onClick = { MediaHelper.openUrlInBrowser(context, ytUrl) }) {
-              Text("Uploaded to YouTube: $ytUrl")
-            }
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
+          if (current.duration_seconds <= 25.0) {
             OutlinedButton(
-              onClick = { runWithStorageCheck(saveSelectedToMovies) },
+              onClick = { showExtendDialog = true },
               enabled = !isBusy,
+              shape = RoundedCornerShape(12.dp),
               modifier = Modifier.weight(1f),
             ) {
-              Icon(Icons.Default.Download, contentDescription = null)
+              Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Save MP4")
-            }
-
-            if (current.duration_seconds <= 25.0) {
-              OutlinedButton(
-                onClick = { showExtendDialog = true },
-                enabled = !isBusy,
-                modifier = Modifier.weight(1f),
-              ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Extend")
-              }
-            }
-
-            Button(
-              onClick = {
-                uploadTitle = current.title
-                uploadDescription = current.description
-                uploadTagsText = current.hashtags.joinToString(", ")
-                reviewedFacts = false
-                reviewedRights = false
-                reviewedSyntheticDisclosure = false
-                showUploadDialog = true
-              },
-              enabled = !isBusy,
-              modifier = Modifier.weight(1.2f),
-            ) {
-              Icon(Icons.Default.CloudUpload, contentDescription = null)
-              Spacer(Modifier.width(4.dp))
-              Text("YouTube")
+              Text("Extend")
             }
           }
 
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          Button(
+            onClick = {
+              uploadTitle = current.title
+              uploadDescription = current.description
+              uploadTagsText = current.hashtags.joinToString(", ")
+              reviewedFacts = false
+              reviewedRights = false
+              reviewedSyntheticDisclosure = false
+              showUploadDialog = true
+            },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1.2f),
           ) {
-            if (current.cover_path != null || current.thumbnail_path != null) {
-              OutlinedButton(
-                onClick = { runWithStorageCheck(saveCoverToPictures) },
-                enabled = !isBusy,
-              ) {
-                Icon(Icons.Default.Image, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Save Cover PNG")
-              }
-            }
+            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Publish")
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (current.cover_path != null || current.thumbnail_path != null) {
             OutlinedButton(
-              onClick = { showFeedPreviewDialog = true },
+              onClick = { runWithStorageCheck(saveCoverToPictures) },
               enabled = !isBusy,
+              shape = RoundedCornerShape(50),
             ) {
-              Text("Cover & Feed")
-            }
-            OutlinedButton(
-              onClick = {
-                translationPack = null
-                showTranslateDialog = true
-              },
-              enabled = !isBusy,
-            ) {
-              Icon(Icons.Default.Translate, contentDescription = null)
+              Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Translate / SRT")
+              Text("Cover PNG")
             }
-            OutlinedButton(
-              onClick = { showExportPackDialog = true },
-              enabled = !isBusy,
-            ) {
-              Icon(Icons.Default.Share, contentDescription = null)
-              Spacer(Modifier.width(4.dp))
-              Text("Upload Package")
-            }
+          }
+          OutlinedButton(
+            onClick = { showPackageDialog = true },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(50),
+          ) {
+            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Feed & Pack")
+          }
+          OutlinedButton(
+            onClick = {
+              translationPack = null
+              showTranslateDialog = true
+            },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(50),
+          ) {
+            Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Translate")
           }
         }
       }
     } else {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-      ) {
-        Text(
-          "No videos yet. Go to Studio to generate your first Short or 16:9 video online.",
-          modifier = Modifier.padding(16.dp),
-          style = MaterialTheme.typography.bodyMedium,
-        )
-      }
-    }
-
-    videos.forEach { item ->
-      val isSelected = item.id == current?.id
-      Card(
-        modifier = Modifier.fillMaxWidth().clickable { selectedVideo = item },
-        colors =
-          CardDefaults.cardColors(
-            containerColor =
-              if (isSelected) MaterialTheme.colorScheme.secondaryContainer
-              else MaterialTheme.colorScheme.surfaceVariant,
-          ),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(item.title, style = MaterialTheme.typography.titleSmall)
+      StudioCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            Icons.Default.VideoLibrary,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(28.dp),
+          )
+          Spacer(Modifier.width(12.dp))
+          Column {
+            Text("No videos yet", style = MaterialTheme.typography.titleMedium)
             Text(
-              "${item.aspect_ratio} • ${item.duration_seconds}s • ${item.resolution} • ${item.template_used}",
+              "Create your first 9:16 Short or 16:9 video in Studio.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+        }
+      }
+    }
+
+    // Visual Thumbnail Gallery List
+    videos.forEach { item ->
+      val isSelected = item.id == current?.id
+      val thumbPath = item.cover_path ?: item.thumbnail_path
+      val thumbBmp = remember(thumbPath) {
+        thumbPath?.let { p -> BitmapFactory.decodeFile(p)?.asImageBitmap() }
+      }
+      StudioCard(
+        highlighted = isSelected,
+        modifier = Modifier.clickable { selectedVideo = item },
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier.width(56.dp)
+                .height(78.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (thumbBmp != null) {
+              Image(
+                bitmap = thumbBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+              )
+            } else {
+              Text(item.aspect_ratio, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+
+          Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              item.title,
+              style = MaterialTheme.typography.titleSmall,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              StatusPill(text = "${item.duration_seconds}s • ${item.aspect_ratio}")
+              if (item.youtube_url != null) {
+                StatusPill(text = "Live", positive = true)
+              }
+            }
+          }
+
           IconButton(
             onClick = {
               item.cover_path?.let { File(it).delete() }
@@ -418,7 +460,11 @@ fun LibraryScreen(
               refreshLibrary()
             }
           ) {
-            Icon(Icons.Default.Delete, contentDescription = "Delete")
+            Icon(
+              Icons.Default.Delete,
+              contentDescription = "Delete",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
       }
@@ -489,10 +535,7 @@ fun LibraryScreen(
                   )
                 }
 
-                val hasThumb =
-                  withContext(Dispatchers.IO) {
-                    VideoUtil.extractThumbnail(outFile, thumbFile)
-                  }
+                val hasThumb = withContext(Dispatchers.IO) { VideoUtil.extractThumbnail(outFile, thumbFile) }
                 val themeObj =
                   ChannelRecipes.VISUAL_THEMES.firstOrNull { it.id == current.template_used }
                     ?: ChannelRecipes.VISUAL_THEMES.first()
@@ -508,10 +551,7 @@ fun LibraryScreen(
                       aspectRatio = current.aspect_ratio,
                     )
                   }
-                val dur =
-                  withContext(Dispatchers.IO) {
-                    VideoUtil.measureDurationSeconds(outFile)
-                  }
+                val dur = withContext(Dispatchers.IO) { VideoUtil.measureDurationSeconds(outFile) }
                 val created =
                   store.upsertVideo(
                     current.copy(
@@ -573,11 +613,7 @@ fun LibraryScreen(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Text(
-            "SEO Score: $preflightScore/100 • Slot: $istSlot",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-          )
+          StatusPill(text = "SEO $preflightScore/100 • $istSlot", positive = preflightScore >= 80)
           OutlinedTextField(
             value = uploadTitle,
             onValueChange = { uploadTitle = it },
@@ -607,21 +643,18 @@ fun LibraryScreen(
           }
           Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = reviewedFacts, onCheckedChange = { reviewedFacts = it })
-            Text("Reviewed title, facts & source credits", style = MaterialTheme.typography.bodySmall)
+            Text("Title, facts & credits reviewed", style = MaterialTheme.typography.bodySmall)
           }
           Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = reviewedRights, onCheckedChange = { reviewedRights = it })
-            Text("Audio, visuals & policy compliance OK", style = MaterialTheme.typography.bodySmall)
+            Text("Audio, visuals & policy OK", style = MaterialTheme.typography.bodySmall)
           }
           Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
               checked = reviewedSyntheticDisclosure,
               onCheckedChange = { reviewedSyntheticDisclosure = it },
             )
-            Text(
-              "Will check YouTube 'Altered/synthetic content' flag if needed",
-              style = MaterialTheme.typography.bodySmall,
-            )
+            Text("Altered/synthetic flag noted", style = MaterialTheme.typography.bodySmall)
           }
           OutlinedButton(
             onClick = {
@@ -640,9 +673,9 @@ fun LibraryScreen(
             },
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Icon(Icons.Default.Share, contentDescription = null)
+            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Fallback: Share to YouTube App")
+            Text("Share to YouTube App")
           }
         }
       },
@@ -653,7 +686,7 @@ fun LibraryScreen(
             scope.launch {
               isBusy = true
               isError = false
-              statusText = "Uploading MP4 directly to YouTube Data API v3..."
+              statusText = "Uploading to YouTube Data API v3..."
               val result =
                 youTubeClient.uploadShort(
                   videoFile = File(current.file_path),
@@ -673,10 +706,10 @@ fun LibraryScreen(
                   )
                 selectedVideo = updated
                 refreshLibrary()
-                statusText = "Uploaded! ${res.shortsUrl}"
+                statusText = "Published! ${res.shortsUrl}"
               }.onFailure { err ->
                 isError = true
-                statusText = "YouTube upload error: ${err.message}"
+                statusText = "Upload error: ${err.message}"
               }
               isBusy = false
             }
@@ -690,88 +723,12 @@ fun LibraryScreen(
     )
   }
 
-  if (showFeedPreviewDialog && current != null) {
+  if (showPackageDialog && current != null) {
     val previewPath = current.cover_path ?: current.thumbnail_path
     val coverBitmap = remember(previewPath) {
       previewPath?.let { path -> BitmapFactory.decodeFile(path)?.asImageBitmap() }
     }
     val channelName = preferences.getYouTubeChannelTitle().ifBlank { preferences.getBrandLabel() }
-    AlertDialog(
-      onDismissRequest = { showFeedPreviewDialog = false },
-      title = { Text("Cover PNG & Feed Simulator") },
-      text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          if (coverBitmap != null) {
-            Image(
-              bitmap = coverBitmap,
-              contentDescription = "Generated Cover PNG",
-              contentScale = ContentScale.Fit,
-              modifier = Modifier.fillMaxWidth().height(210.dp),
-            )
-          }
-          listOf(true to "Dark Feed", false to "Light Feed").forEach { (isDark, label) ->
-            val bg = if (isDark) Color(0xFF0F0F0F) else Color(0xFFF9F9F9)
-            val fg = if (isDark) Color.White else Color(0xFF0F0F0F)
-            val sub = if (isDark) Color(0xFFAAAAAA) else Color(0xFF606060)
-            Column(
-              modifier = Modifier.fillMaxWidth().background(bg).padding(10.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Text(label, style = MaterialTheme.typography.labelSmall, color = sub)
-              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val isWideCard = current.aspect_ratio == "16:9"
-                Box(
-                  modifier =
-                    if (isWideCard) Modifier.width(120.dp).height(68.dp).background(Color.DarkGray)
-                    else Modifier.width(64.dp).height(112.dp).background(Color.DarkGray),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  if (coverBitmap != null) {
-                    Image(
-                      bitmap = coverBitmap,
-                      contentDescription = null,
-                      contentScale = ContentScale.Crop,
-                      modifier = Modifier.fillMaxSize(),
-                    )
-                  } else {
-                    Text(current.aspect_ratio, color = Color.White, style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Text(
-                    current.title,
-                    color = fg,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 3,
-                  )
-                  Text("$channelName • ${current.duration_seconds}s", color = sub, style = MaterialTheme.typography.bodySmall)
-                }
-              }
-            }
-          }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            showFeedPreviewDialog = false
-            runWithStorageCheck(saveCoverToPictures)
-          },
-          enabled = previewPath != null,
-        ) {
-          Text("Save Cover PNG")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showFeedPreviewDialog = false }) { Text("Close") }
-      },
-    )
-  }
-
-  if (showExportPackDialog && current != null) {
     val packText =
       remember(current.id, current.youtube_url, current.facebook_caption, current.pinned_comment) {
         ChannelRecipes.formatMultiPlatformPack(current)
@@ -780,52 +737,97 @@ fun LibraryScreen(
       current.pinned_comment.ifBlank {
         "What's your theory about ${current.topic}? A) Real history B) Unexplained mystery"
       }
+
     AlertDialog(
-      onDismissRequest = { showExportPackDialog = false },
-      title = { Text("Viral Upload Package") },
+      onDismissRequest = { showPackageDialog = false },
+      title = { Text("Cover, Feed & Pack") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          if (coverBitmap != null) {
+            Image(
+              bitmap = coverBitmap,
+              contentDescription = "Cover PNG",
+              contentScale = ContentScale.Fit,
+              modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)),
+            )
+          }
+
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF0F0F0F))
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Box(
+              modifier =
+                if (current.aspect_ratio == "16:9") {
+                  Modifier.width(96.dp).height(54.dp).clip(RoundedCornerShape(8.dp)).background(Color.DarkGray)
+                } else {
+                  Modifier.width(54.dp).height(90.dp).clip(RoundedCornerShape(8.dp)).background(Color.DarkGray)
+                },
+              contentAlignment = Alignment.Center,
+            ) {
+              if (coverBitmap != null) {
+                Image(
+                  bitmap = coverBitmap,
+                  contentDescription = null,
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(current.title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+              Text("$channelName • ${current.duration_seconds}s", color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall)
+            }
+          }
+
           OutlinedButton(
             onClick = {
               MediaHelper.copyText(context, "Pinned Comment", pinnedText)
-              statusText = "Copied A/B Pinned Comment!"
+              statusText = "Copied Pinned Comment!"
             },
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Icon(Icons.Default.ContentCopy, contentDescription = null)
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Copy A/B Pinned Comment")
+            Text("Copy Pinned Comment")
           }
+
           OutlinedTextField(
             value = packText,
             onValueChange = {},
             readOnly = true,
-            minLines = 6,
-            maxLines = 11,
+            label = { Text("Multi-Platform Pack") },
+            minLines = 5,
+            maxLines = 8,
           )
         }
       },
       confirmButton = {
         Button(
           onClick = {
-            MediaHelper.copyText(context, "Multi-Platform Captions", packText)
-            statusText = "Copied full upload package!"
-            showExportPackDialog = false
+            MediaHelper.copyText(context, "Upload Package", packText)
+            statusText = "Copied Upload Package!"
+            showPackageDialog = false
           }
         ) {
-          Icon(Icons.Default.ContentCopy, contentDescription = null)
-          Spacer(Modifier.width(4.dp))
-          Text("Copy Package")
+          Text("Copy All")
         }
       },
       dismissButton = {
         TextButton(
           onClick = {
             MediaHelper.shareText(context, current.title, packText)
-            showExportPackDialog = false
+            showPackageDialog = false
           }
         ) {
-          Text("Share Text")
+          Text("Share")
         }
       },
     )
@@ -834,7 +836,7 @@ fun LibraryScreen(
   if (showTranslateDialog && current != null) {
     AlertDialog(
       onDismissRequest = { showTranslateDialog = false },
-      title = { Text("Localization & .SRT Captions") },
+      title = { Text("Translate & .SRT") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -872,11 +874,11 @@ fun LibraryScreen(
             enabled = !isTranslating,
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Text(if (isTranslating) "Translating..." else "Translate to ${selectedLangPair.second}")
+            Text(if (isTranslating) "Translating..." else "Translate (${selectedLangPair.second})")
           }
           translationPack?.let { pack ->
-            Text("Title: ${pack.title}", style = MaterialTheme.typography.titleSmall)
-            Text("Desc: ${pack.description}", style = MaterialTheme.typography.bodySmall)
+            Text(pack.title, style = MaterialTheme.typography.titleSmall)
+            Text(pack.description, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(
               value = pack.srtCaptions,
               onValueChange = {},
@@ -892,7 +894,7 @@ fun LibraryScreen(
               },
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text("Copy .SRT Subtitles")
+              Text("Copy .SRT")
             }
           }
         }
