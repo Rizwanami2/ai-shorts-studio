@@ -2,6 +2,7 @@ package com.aishorts.studio.network
 
 import android.util.Base64
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -13,7 +14,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+internal class GeminiApiException(
+  val httpCode: Int,
+  message: String,
+) : RuntimeException(message)
 
 class GeminiRestClient {
 
@@ -34,10 +41,121 @@ class GeminiRestClient {
     const val MAX_SINGLE_CLIP_SECONDS = 15
     const val MAX_LONG_VIDEO_SECONDS = 600
 
+    val TEXT_MODEL_FALLBACKS =
+      listOf(
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-4-argon",
+        "gemini-flash-latest",
+      )
+
+    val VIDEO_MODEL_FALLBACKS =
+      listOf(
+        "gemini-omni-1.2-flash",
+        "gemini-omni-1.1-flash",
+      )
+
+    val IMAGE_MODEL_FALLBACKS =
+      listOf(
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3-pro-image",
+      )
+
+    val TTS_MODEL_FALLBACKS =
+      listOf(
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.1-flash-tts-preview",
+      )
+
+    @Volatile var activeScriptModel: String = MODEL_SCRIPT
+      private set
+    @Volatile var activeVideoModel: String = MODEL_VIDEO
+      private set
+    @Volatile var activeImageModel: String = MODEL_IMAGE
+      private set
+    @Volatile var activeTtsModel: String = MODEL_TTS
+      private set
+    @Volatile private var activeScriptEndpoint: String = API_V1BETA
+    @Volatile private var activeVideoEndpoint: String = API_V1
+    @Volatile private var activeImageEndpoint: String = API_V1BETA
+    @Volatile private var activeTtsEndpoint: String = API_V1BETA
+
     private const val API_V1 = "https://generativelanguage.googleapis.com/v1"
     private const val API_V1BETA = "https://generativelanguage.googleapis.com/v1beta"
     private const val UPLOAD_V1BETA = "https://generativelanguage.googleapis.com/upload/v1beta/files"
     private const val REVISION_HEADER = "2026-05-20"
+
+    fun buildFallbackOrder(preferredModel: String?, defaults: List<String>): List<String> {
+      val ordered = LinkedHashSet<String>()
+      val cleanPreferred = preferredModel?.trim()?.takeIf { it.isNotEmpty() }
+      if (cleanPreferred != null) {
+        ordered.add(cleanPreferred)
+      }
+      defaults.forEach { m ->
+        val clean = m.trim()
+        if (clean.isNotEmpty()) ordered.add(clean)
+      }
+      return ordered.toList()
+    }
+
+    fun shouldSwitchModel(httpCode: Int, message: String?): Boolean {
+      val lower = message.orEmpty().lowercase()
+      if (httpCode == 401 ||
+        lower.contains("api key not valid") ||
+        lower.contains("api_key_invalid") ||
+        lower.contains("api key is empty")
+      ) {
+        return false
+      }
+      if (httpCode in setOf(403, 404, 408, 429, 500, 502, 503, 504)) {
+        return true
+      }
+      if (httpCode == 400 && (
+          lower.contains("model") ||
+            lower.contains("not found") ||
+            lower.contains("not supported") ||
+            lower.contains("deprecated") ||
+            lower.contains("shut down")
+          )
+      ) {
+        return true
+      }
+      return lower.contains("quota") ||
+        lower.contains("rate limit") ||
+        lower.contains("resource exhausted") ||
+        lower.contains("overloaded") ||
+        lower.contains("unavailable") ||
+        lower.contains("not found") ||
+        lower.contains("not supported") ||
+        lower.contains("deprecated") ||
+        lower.contains("shut down") ||
+        lower.contains("does not exist") ||
+        lower.contains("timed out") ||
+        lower.contains("timeout") ||
+        lower.contains("empty response") ||
+        lower.contains("empty script") ||
+        lower.contains("did not return")
+    }
+
+    fun getActiveModelStatus(): String =
+      "Script: $activeScriptModel • Video: $activeVideoModel • Image: $activeImageModel • TTS: $activeTtsModel"
+
+    fun resetStickyModels() {
+      activeScriptModel = MODEL_SCRIPT
+      activeVideoModel = MODEL_VIDEO
+      activeImageModel = MODEL_IMAGE
+      activeTtsModel = MODEL_TTS
+      activeScriptEndpoint = API_V1BETA
+      activeVideoEndpoint = API_V1
+      activeImageEndpoint = API_V1BETA
+      activeTtsEndpoint = API_V1BETA
+    }
 
     /**
      * Splits any total duration (3..600s) into sequential cloud clips each within Gemini Omni's
@@ -257,24 +375,33 @@ class GeminiRestClient {
         - Keep caption_text to max 6 words per scene.
         """.trimIndent()
 
-      val payload =
-        JSONObject().apply {
-          put("model", MODEL_SCRIPT)
-          put("input", prompt)
-          put(
-            "response_format",
-            JSONObject().apply {
-              put("type", "text")
-              put("mime_type", "application/json")
-              put("schema", schema)
-            },
-          )
-        }
-
-      val interaction = createAndAwaitInteraction(apiKey, payload)
       val rawJson =
-        extractTextFromInteraction(interaction)
-          ?: error("Gemini 4 Hydrogen returned empty script output.")
+        runWithModelFallback(
+          preferredModel = activeScriptModel,
+          defaults = TEXT_MODEL_FALLBACKS,
+          endpoints = listOf(activeScriptEndpoint, API_V1, API_V1BETA),
+          onSelected = { model, endpoint ->
+            activeScriptModel = model
+            activeScriptEndpoint = endpoint
+          },
+        ) { selectedModel, endpoint ->
+          val payload =
+            JSONObject().apply {
+              put("model", selectedModel)
+              put("input", prompt)
+              put(
+                "response_format",
+                JSONObject().apply {
+                  put("type", "text")
+                  put("mime_type", "application/json")
+                  put("schema", schema)
+                },
+              )
+            }
+          val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+          extractTextFromInteraction(interaction)
+            ?: error("$selectedModel returned empty script output.")
+        }
       gson.fromJson(rawJson, ScriptPlan::class.java)
     }
 
@@ -285,24 +412,37 @@ class GeminiRestClient {
     model: String = MODEL_SCRIPT,
   ): String =
     withContext(Dispatchers.IO) {
-      val payload =
-        JSONObject().apply {
-          put("model", model)
-          put("input", prompt)
-          put(
-            "response_format",
-            JSONObject().apply {
-              put("type", "text")
-              put("mime_type", "application/json")
-              if (schema != null) {
-                put("schema", schema)
-              }
-            },
-          )
-        }
-      val interaction = createAndAwaitInteraction(apiKey, payload)
-      extractTextFromInteraction(interaction)
-        ?: error("Gemini returned empty response.")
+      val preferred = if (model == MODEL_SCRIPT) activeScriptModel else model
+      runWithModelFallback(
+        preferredModel = preferred,
+        defaults = TEXT_MODEL_FALLBACKS,
+        endpoints = listOf(activeScriptEndpoint, API_V1, API_V1BETA),
+        onSelected = { selectedModel, endpoint ->
+          if (model == MODEL_SCRIPT) {
+            activeScriptModel = selectedModel
+            activeScriptEndpoint = endpoint
+          }
+        },
+      ) { selectedModel, endpoint ->
+        val payload =
+          JSONObject().apply {
+            put("model", selectedModel)
+            put("input", prompt)
+            put(
+              "response_format",
+              JSONObject().apply {
+                put("type", "text")
+                put("mime_type", "application/json")
+                if (schema != null) {
+                  put("schema", schema)
+                }
+              },
+            )
+          }
+        val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+        extractTextFromInteraction(interaction)
+          ?: error("$selectedModel returned empty response.")
+      }
     }
 
   suspend fun generateOmniVideo(
@@ -327,60 +467,70 @@ class GeminiRestClient {
       val cleanStart = startImageBase64?.substringAfter("base64,", startImageBase64)?.trim()
       val cleanEnd = endImageBase64?.substringAfter("base64,", endImageBase64)?.trim()
 
-      val payload =
-        JSONObject().apply {
-          put("model", MODEL_VIDEO)
-          if (!cleanStart.isNullOrEmpty() && !cleanEnd.isNullOrEmpty()) {
-            require(durationSec <= 10) { "Two-frame transitions support 3s to 10s duration." }
-            val text =
-              "$basePrompt. Use the first image as the starting frame and the second image as the final frame."
+      runWithModelFallback(
+        preferredModel = activeVideoModel,
+        defaults = VIDEO_MODEL_FALLBACKS,
+        endpoints = listOf(activeVideoEndpoint, API_V1, API_V1BETA),
+        onSelected = { selectedModel, endpoint ->
+          activeVideoModel = selectedModel
+          activeVideoEndpoint = endpoint
+        },
+      ) { selectedModel, endpoint ->
+        val payload =
+          JSONObject().apply {
+            put("model", selectedModel)
+            if (!cleanStart.isNullOrEmpty() && !cleanEnd.isNullOrEmpty()) {
+              require(durationSec <= 10) { "Two-frame transitions support 3s to 10s duration." }
+              val text =
+                "$basePrompt. Use the first image as the starting frame and the second image as the final frame."
+              put(
+                "input",
+                JSONArray().apply {
+                  put(imagePart(cleanStart, startImageMimeType))
+                  put(imagePart(cleanEnd))
+                  put(JSONObject().put("type", "text").put("text", text))
+                },
+              )
+            } else if (!cleanStart.isNullOrEmpty()) {
+              val text =
+                if (basePrompt.contains("starting frame", ignoreCase = true) ||
+                  basePrompt.contains("first frame", ignoreCase = true) ||
+                  basePrompt.contains("reference keyframe", ignoreCase = true)
+                ) {
+                  basePrompt
+                } else {
+                  "$basePrompt. Use this image as the starting reference keyframe and bring it to life cleanly with matching motion, lighting continuity, and synced audio."
+                }
+              put(
+                "input",
+                JSONArray().apply {
+                  put(imagePart(cleanStart, startImageMimeType))
+                  put(JSONObject().put("type", "text").put("text", text))
+                },
+              )
+            } else {
+              put("input", basePrompt)
+            }
+
             put(
-              "input",
-              JSONArray().apply {
-                put(imagePart(cleanStart, startImageMimeType))
-                put(imagePart(cleanEnd))
-                put(JSONObject().put("type", "text").put("text", text))
+              "response_format",
+              JSONObject().apply {
+                put("type", "video")
+                put("aspect_ratio", cleanRatio)
+                put("duration", "${durationSec}s")
+                put("resolution", resolution)
               },
             )
-          } else if (!cleanStart.isNullOrEmpty()) {
-            val text =
-              if (basePrompt.contains("starting frame", ignoreCase = true) ||
-                basePrompt.contains("first frame", ignoreCase = true) ||
-                basePrompt.contains("reference keyframe", ignoreCase = true)
-              ) {
-                basePrompt
-              } else {
-                "$basePrompt. Use this image as the starting reference keyframe and bring it to life cleanly with matching motion, lighting continuity, and synced audio."
-              }
-            put(
-              "input",
-              JSONArray().apply {
-                put(imagePart(cleanStart, startImageMimeType))
-                put(JSONObject().put("type", "text").put("text", text))
-              },
-            )
-          } else {
-            put("input", basePrompt)
           }
 
-          put(
-            "response_format",
-            JSONObject().apply {
-              put("type", "video")
-              put("aspect_ratio", cleanRatio)
-              put("duration", "${durationSec}s")
-              put("resolution", resolution)
-            },
-          )
-        }
-
-      val interaction = createAndAwaitInteraction(apiKey, payload)
-      val part =
-        extractContentFromInteraction(interaction, "video")
-          ?: error("Gemini Omni did not return video data.")
-      val bytes = resolveMediaBytes(apiKey, part)
-      val interactionId = interaction.optString("id").takeIf { it.isNotBlank() }
-      bytes to interactionId
+        val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+        val part =
+          extractContentFromInteraction(interaction, "video")
+            ?: error("$selectedModel did not return video data.")
+        val bytes = resolveMediaBytes(apiKey, part)
+        val interactionId = interaction.optString("id").takeIf { it.isNotBlank() }
+        bytes to interactionId
+      }
     }
 
   suspend fun extendOmniVideo(
@@ -401,46 +551,57 @@ class GeminiRestClient {
         } else {
           "Extend this video. ${prompt.trim()}"
         }
+      val uploadedUri =
+        if (previousInteractionId.isNullOrBlank()) uploadVideoAndWait(apiKey, sourceFile) else null
 
-      val payload =
-        JSONObject().apply {
-          put("model", MODEL_VIDEO)
-          if (!previousInteractionId.isNullOrBlank()) {
-            put("previous_interaction_id", previousInteractionId)
-            put("input", cleanPrompt)
-          } else {
-            val fileUri = uploadVideoAndWait(apiKey, sourceFile)
+      runWithModelFallback(
+        preferredModel = activeVideoModel,
+        defaults = VIDEO_MODEL_FALLBACKS,
+        endpoints = listOf(activeVideoEndpoint, API_V1, API_V1BETA),
+        onSelected = { selectedModel, endpoint ->
+          activeVideoModel = selectedModel
+          activeVideoEndpoint = endpoint
+        },
+      ) { selectedModel, endpoint ->
+        val payload =
+          JSONObject().apply {
+            put("model", selectedModel)
+            if (!previousInteractionId.isNullOrBlank()) {
+              put("previous_interaction_id", previousInteractionId)
+              put("input", cleanPrompt)
+            } else {
+              put(
+                "input",
+                JSONArray().apply {
+                  put(
+                    JSONObject()
+                      .put("type", "video")
+                      .put("uri", uploadedUri)
+                      .put("mime_type", "video/mp4")
+                  )
+                  put(JSONObject().put("type", "text").put("text", cleanPrompt))
+                },
+              )
+            }
             put(
-              "input",
-              JSONArray().apply {
-                put(
-                  JSONObject()
-                    .put("type", "video")
-                    .put("uri", fileUri)
-                    .put("mime_type", "video/mp4")
-                )
-                put(JSONObject().put("type", "text").put("text", cleanPrompt))
+              "response_format",
+              JSONObject().apply {
+                put("type", "video")
+                put("aspect_ratio", if (aspectRatio == "16:9") "16:9" else "9:16")
+                put("duration", "${durationSec}s")
+                put("resolution", resolution)
               },
             )
           }
-          put(
-            "response_format",
-            JSONObject().apply {
-              put("type", "video")
-              put("aspect_ratio", if (aspectRatio == "16:9") "16:9" else "9:16")
-              put("duration", "${durationSec}s")
-              put("resolution", resolution)
-            },
-          )
-        }
 
-      val interaction = createAndAwaitInteraction(apiKey, payload)
-      val part =
-        extractContentFromInteraction(interaction, "video")
-          ?: error("Gemini Omni extension returned no video data.")
-      val bytes = resolveMediaBytes(apiKey, part)
-      val newId = interaction.optString("id").takeIf { it.isNotBlank() }
-      bytes to newId
+        val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+        val part =
+          extractContentFromInteraction(interaction, "video")
+            ?: error("$selectedModel extension returned no video data.")
+        val bytes = resolveMediaBytes(apiKey, part)
+        val newId = interaction.optString("id").takeIf { it.isNotBlank() }
+        bytes to newId
+      }
     }
 
   suspend fun generateKeyframeImage(
@@ -450,31 +611,41 @@ class GeminiRestClient {
   ): Pair<ByteArray, String> =
     withContext(Dispatchers.IO) {
       val cleanRatio = if (aspectRatio == "16:9") "16:9" else "9:16"
-      val payload =
-        JSONObject().apply {
-          put("model", MODEL_IMAGE)
-          put(
-            "input",
-            "${prompt.trim()}. Ultra-clean photorealistic cinematic frame, zero text overlays, zero watermarks.",
-          )
-          put(
-            "response_format",
-            JSONObject().apply {
-              put("type", "image")
-              put("aspect_ratio", cleanRatio)
-              put("image_size", "1K")
-            },
-          )
-        }
+      runWithModelFallback(
+        preferredModel = activeImageModel,
+        defaults = IMAGE_MODEL_FALLBACKS,
+        endpoints = listOf(activeImageEndpoint, API_V1BETA, API_V1),
+        onSelected = { selectedModel, endpoint ->
+          activeImageModel = selectedModel
+          activeImageEndpoint = endpoint
+        },
+      ) { selectedModel, endpoint ->
+        val payload =
+          JSONObject().apply {
+            put("model", selectedModel)
+            put(
+              "input",
+              "${prompt.trim()}. Ultra-clean photorealistic cinematic frame, zero text overlays, zero watermarks.",
+            )
+            put(
+              "response_format",
+              JSONObject().apply {
+                put("type", "image")
+                put("aspect_ratio", cleanRatio)
+                put("image_size", "1K")
+              },
+            )
+          }
 
-      val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = API_V1BETA)
-      val part =
-        extractContentFromInteraction(interaction, "image")
-          ?: interaction.optJSONObject("output_image")
-          ?: error("Gemini image model did not return image data.")
-      val bytes = resolveMediaBytes(apiKey, part)
-      val mimeType = part.optString("mime_type").ifBlank { "image/png" }
-      bytes to mimeType
+        val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+        val part =
+          extractContentFromInteraction(interaction, "image")
+            ?: interaction.optJSONObject("output_image")
+            ?: error("$selectedModel did not return image data.")
+        val bytes = resolveMediaBytes(apiKey, part)
+        val mimeType = part.optString("mime_type").ifBlank { "image/png" }
+        bytes to mimeType
+      }
     }
 
   suspend fun generateTtsWav(
@@ -499,26 +670,74 @@ class GeminiRestClient {
         JSONObject()
           .put("type", "user_input")
           .put("content", JSONArray().put(contentObj))
-      val payload =
-        JSONObject().apply {
-          put("model", MODEL_TTS)
-          put("input", JSONArray().put(userInput))
-          put("response_format", JSONObject().put("type", "audio"))
-          put(
-            "generation_config",
-            JSONObject().put(
-              "speech_config",
-              JSONArray().put(JSONObject().put("voice", voiceName)),
-            ),
-          )
-        }
-      val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = API_V1BETA)
-      val part =
-        extractContentFromInteraction(interaction, "audio")
-          ?: interaction.optJSONObject("output_audio")
-          ?: error("Gemini TTS did not return audio data.")
-      resolveMediaBytes(apiKey, part)
+
+      runWithModelFallback(
+        preferredModel = activeTtsModel,
+        defaults = TTS_MODEL_FALLBACKS,
+        endpoints = listOf(activeTtsEndpoint, API_V1BETA, API_V1),
+        onSelected = { selectedModel, endpoint ->
+          activeTtsModel = selectedModel
+          activeTtsEndpoint = endpoint
+        },
+      ) { selectedModel, endpoint ->
+        val payload =
+          JSONObject().apply {
+            put("model", selectedModel)
+            put("input", JSONArray().put(userInput))
+            put("response_format", JSONObject().put("type", "audio"))
+            put(
+              "generation_config",
+              JSONObject().put(
+                "speech_config",
+                JSONArray().put(JSONObject().put("voice", voiceName)),
+              ),
+            )
+          }
+        val interaction = createAndAwaitInteraction(apiKey, payload, endpointBase = endpoint)
+        val part =
+          extractContentFromInteraction(interaction, "audio")
+            ?: interaction.optJSONObject("output_audio")
+            ?: error("$selectedModel did not return audio data.")
+        resolveMediaBytes(apiKey, part)
+      }
     }
+
+  private suspend fun <T> runWithModelFallback(
+    preferredModel: String?,
+    defaults: List<String>,
+    endpoints: List<String>,
+    onSelected: (model: String, endpoint: String) -> Unit,
+    block: suspend (model: String, endpoint: String) -> T,
+  ): T {
+    val models = buildFallbackOrder(preferredModel, defaults)
+    val endpointList = endpoints.distinct()
+    var lastError: Exception? = null
+    for (model in models) {
+      for (endpoint in endpointList) {
+        try {
+          val result = block(model, endpoint)
+          onSelected(model, endpoint)
+          return result
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (apiEx: GeminiApiException) {
+          lastError = apiEx
+          if (!shouldSwitchModel(apiEx.httpCode, apiEx.message)) {
+            throw apiEx
+          }
+        } catch (ioEx: IOException) {
+          lastError = ioEx
+        } catch (other: Exception) {
+          lastError = other
+          if (!shouldSwitchModel(0, other.message)) {
+            throw other
+          }
+        }
+      }
+    }
+    val tailMsg = lastError?.message ?: "Unknown Gemini API error"
+    throw IllegalStateException("All Gemini models failed (${models.joinToString(" -> ")}): $tailMsg", lastError)
+  }
 
   private fun imagePart(cleanBase64: String, mimeType: String = "image/jpeg"): JSONObject =
     JSONObject()
@@ -546,7 +765,7 @@ class GeminiRestClient {
       client.newCall(req).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
         if (!resp.isSuccessful) {
-          error(parseApiError(raw, resp.code))
+          throw GeminiApiException(resp.code, parseApiError(raw, resp.code))
         }
         JSONObject(raw)
       }
@@ -566,7 +785,7 @@ class GeminiRestClient {
         client.newCall(pollReq).execute().use { resp ->
           val raw = resp.body?.string().orEmpty()
           if (!resp.isSuccessful) {
-            error(parseApiError(raw, resp.code))
+            throw GeminiApiException(resp.code, parseApiError(raw, resp.code))
           }
           JSONObject(raw)
         }
@@ -576,7 +795,7 @@ class GeminiRestClient {
     if (status == "failed" || status == "cancelled") {
       val errObj = currentJson.optJSONObject("error")
       val errMsg = errObj?.optString("message").takeIf { !it.isNullOrBlank() } ?: "Interaction $status"
-      error(errMsg)
+      throw GeminiApiException(503, errMsg)
     }
     return currentJson
   }

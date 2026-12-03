@@ -243,6 +243,26 @@ fun SettingsScreen(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          "Auto-Switch Active: ${GeminiRestClient.getActiveModelStatus()}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.secondary,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(
+          onClick = {
+            GeminiRestClient.resetStickyModels()
+            keyStatus = "Reset Gemini models to defaults."
+          },
+        ) {
+          Text("Reset")
+        }
+      }
     }
 
     // 2. YouTube Channel & Brand (Clean Collapsible Section)

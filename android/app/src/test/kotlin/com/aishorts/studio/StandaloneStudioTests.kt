@@ -431,4 +431,35 @@ class StandaloneStudioTests {
     assertEquals(1, est.thumbnailCalls)
     assertTrue(est.summaryLine.contains("40 Gemini Omni clip(s)"))
   }
+
+  @Test
+  fun geminiModelAutoSwitchFallbackAndErrorDetectionWorkCleanly() {
+    val customFirst = GeminiRestClient.buildFallbackOrder("gemini-3.8-flash", GeminiRestClient.TEXT_MODEL_FALLBACKS)
+    assertEquals("gemini-3.8-flash", customFirst.first())
+    assertEquals(customFirst.distinct().size, customFirst.size)
+    assertTrue(customFirst.contains("gemini-4-hydrogen"))
+    assertTrue(customFirst.contains("gemini-3.5-flash-lite"))
+
+    val defaultOrder = GeminiRestClient.buildFallbackOrder(null, GeminiRestClient.TTS_MODEL_FALLBACKS)
+    assertEquals(GeminiRestClient.TTS_MODEL_FALLBACKS, defaultOrder)
+
+    // Switchable failures: quota, overloaded, unavailable, not found, deprecated, empty output
+    assertTrue(GeminiRestClient.shouldSwitchModel(429, "Quota exceeded"))
+    assertTrue(GeminiRestClient.shouldSwitchModel(404, "Model not found"))
+    assertTrue(GeminiRestClient.shouldSwitchModel(503, "Service unavailable"))
+    assertTrue(GeminiRestClient.shouldSwitchModel(400, "Model gemini-omni-1.1-flash is deprecated"))
+    assertTrue(GeminiRestClient.shouldSwitchModel(0, "gemini-4-hydrogen returned empty response."))
+    assertTrue(GeminiRestClient.shouldSwitchModel(0, "gemini-nano-banana-2.1 did not return image data."))
+
+    // Non-switchable auth/key errors
+    assertFalse(GeminiRestClient.shouldSwitchModel(401, "Unauthorized"))
+    assertFalse(GeminiRestClient.shouldSwitchModel(400, "API key not valid. Please pass a valid API key."))
+    assertFalse(GeminiRestClient.shouldSwitchModel(0, "Gemini API Key is empty."))
+
+    GeminiRestClient.resetStickyModels()
+    assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_SCRIPT))
+    assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_VIDEO))
+    assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_IMAGE))
+    assertTrue(GeminiRestClient.getActiveModelStatus().contains(GeminiRestClient.MODEL_TTS))
+  }
 }
