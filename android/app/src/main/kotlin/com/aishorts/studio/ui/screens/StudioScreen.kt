@@ -215,6 +215,8 @@ fun StudioScreen(
   var description by remember { mutableStateOf("") }
   var hashtagsText by remember { mutableStateOf("") }
   var scriptPlan by remember { mutableStateOf<ScriptPlan?>(null) }
+  var scriptPlanDurationSec by remember { mutableIntStateOf(0) }
+  var scriptPlanTopic by remember { mutableStateOf("") }
   var editScriptExpanded by remember { mutableStateOf(false) }
 
   var showCustomizeSheet by remember { mutableStateOf(false) }
@@ -256,6 +258,59 @@ fun StudioScreen(
       regeneratingSceneIdx >= 0
   val effectiveDuration = duration.coerceIn(15, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
   val activeChapterCount = GeminiRestClient.computeChapterDurations(effectiveDuration).size
+
+  LaunchedEffect(effectiveDuration) {
+    val cleanTopic = topic.trim()
+    if (
+      narratedMode &&
+      scriptPlan != null &&
+      scriptPlanDurationSec != 0 &&
+      scriptPlanDurationSec != effectiveDuration &&
+      scriptPlanTopic == cleanTopic &&
+      cleanTopic.isNotBlank() &&
+      hasTextKey &&
+      !isGenerating &&
+      !isWritingScript
+    ) {
+      isWritingScript = true
+      isError = false
+      val activeTheme =
+        if (autoRotateTheme) {
+          ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
+        } else {
+          selectedTheme
+        }
+      statusText = "Re-timing YouTube script for ${formatDurationLabel(effectiveDuration)}..."
+      try {
+        val updated =
+          aiText.generateAutoScriptForDuration(
+            topic = cleanTopic,
+            durationSec = effectiveDuration,
+            language = language,
+            style = style,
+            aspectRatio = aspectRatio,
+            recipe = selectedRecipe,
+            theme = activeTheme,
+            onProgress = { msg -> statusText = msg },
+          )
+        scriptPlan = updated
+        scriptPlanDurationSec = effectiveDuration
+        scriptPlanTopic = cleanTopic
+        title = updated.title
+        description = updated.description
+        hashtagsText = updated.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" }
+        statusText =
+          "Script updated for ${formatDurationLabel(effectiveDuration)} (${updated.scenes.size} scenes)!"
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        isError = true
+        statusText = "Script re-time error: ${e.message}"
+      } finally {
+        isWritingScript = false
+      }
+    }
+  }
 
   val parsedTags =
     hashtagsText
@@ -429,41 +484,30 @@ fun StudioScreen(
               if (autoRotateTheme) {
                 ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
               } else selectedTheme
-            val chapters = GeminiRestClient.computeChapterDurations(effectiveDuration)
+            val cleanTopic = topic.trim()
+            val profile = AiTextClient.computeDurationScriptProfile(effectiveDuration)
             statusText =
-              if (chapters.size > 1) "Drafting ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
-              else "Drafting script with ${activeTextProvider.label}..."
+              "Drafting ${formatDurationLabel(effectiveDuration)} YouTube script (~${profile.totalWordBudget}w)..."
             try {
               val plan =
-                if (chapters.size > 1) {
-                  aiText.generateLongFormPlan(
-                    topic = topic.trim(),
-                    language = language,
-                    style = style,
-                    chapterDurations = chapters,
-                    aspectRatio = aspectRatio,
-                    recipe = selectedRecipe,
-                    theme = activeTheme,
-                    onProgress = { msg -> statusText = msg },
-                  )
-                } else {
-                  aiText.generateScriptPlan(
-                    topic = topic.trim(),
-                    language = language,
-                    style = style,
-                    sceneCount = 3,
-                    aspectRatio = aspectRatio,
-                    recipe = selectedRecipe,
-                    theme = activeTheme,
-                  )
-                }
+                aiText.generateAutoScriptForDuration(
+                  topic = cleanTopic,
+                  durationSec = effectiveDuration,
+                  language = language,
+                  style = style,
+                  aspectRatio = aspectRatio,
+                  recipe = selectedRecipe,
+                  theme = activeTheme,
+                  onProgress = { msg -> statusText = msg },
+                )
               scriptPlan = plan
+              scriptPlanDurationSec = effectiveDuration
+              scriptPlanTopic = cleanTopic
               title = plan.title
               description = plan.description
               hashtagsText = plan.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" }
               statusText =
-                if (chapters.size > 1) "Ready: ${plan.scenes.size} chapters (${formatDurationLabel(effectiveDuration)})!"
-                else "Script & SEO package ready!"
+                "Script & SEO ready for ${formatDurationLabel(effectiveDuration)} (${plan.scenes.size} scenes)!"
             } catch (e: Exception) {
               isError = true
               statusText = "Script error: ${e.message}"
@@ -530,36 +574,32 @@ fun StudioScreen(
                 val plan: ScriptPlan? =
                   if (narratedMode) {
                     val existing = scriptPlan
-                    if (chapters.size == 1) {
-                      existing ?: run {
-                        statusText = "Writing script (${initialTheme.label})..."
-                        progress = 20
-                        aiText.generateScriptPlan(
-                          topic = cleanTopic,
-                          language = language,
-                          style = style,
-                          sceneCount = 3,
-                          aspectRatio = aspectRatio,
-                          recipe = selectedRecipe,
-                          theme = initialTheme,
-                        ).also { scriptPlan = it }
-                      }
-                    } else if (existing != null && existing.scenes.size >= chapters.size) {
+                    val cacheMatches =
+                      existing != null &&
+                        scriptPlanDurationSec == effectiveDuration &&
+                        scriptPlanTopic.equals(cleanTopic, ignoreCase = true) &&
+                        (chapters.size == 1 || existing.scenes.size >= chapters.size)
+                    if (cacheMatches) {
                       existing
                     } else {
+                      val profile = AiTextClient.computeDurationScriptProfile(effectiveDuration)
                       statusText =
-                        "Planning ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
-                      progress = 12
-                      aiText.generateLongFormPlan(
+                        "Writing ${formatDurationLabel(effectiveDuration)} YouTube script (~${profile.totalWordBudget}w)..."
+                      progress = if (chapters.size > 1) 12 else 20
+                      aiText.generateAutoScriptForDuration(
                         topic = cleanTopic,
+                        durationSec = effectiveDuration,
                         language = language,
                         style = style,
-                        chapterDurations = chapters,
                         aspectRatio = aspectRatio,
                         recipe = selectedRecipe,
                         theme = initialTheme,
                         onProgress = { msg -> statusText = msg },
-                      ).also { scriptPlan = it }
+                      ).also { generated ->
+                        scriptPlan = generated
+                        scriptPlanDurationSec = effectiveDuration
+                        scriptPlanTopic = cleanTopic
+                      }
                     }
                   } else {
                     scriptPlan
@@ -921,6 +961,15 @@ fun StudioScreen(
                 text = "SEO ${seoAudit.score}/100",
                 positive = seoAudit.score >= 80,
               )
+              val planDur =
+                plan.target_duration_seconds.takeIf { it > 0 }
+                  ?: scriptPlanDurationSec.takeIf { it > 0 }
+                  ?: effectiveDuration
+              val totalWords =
+                plan.scenes.sumOf { s ->
+                  s.narration.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                }
+              StatusPill(text = "${formatDurationLabel(planDur)} • ${totalWords}w")
               StatusPill(text = "${plan.scenes.size} scenes")
               if (plan.scenes.any { it.use_image_to_video }) {
                 StatusPill(text = "AI Image→Video", positive = true)

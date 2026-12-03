@@ -306,4 +306,29 @@ class StandaloneStudioTests {
     assertTrue(longDesc.contains("#Documentary"))
     assertTrue(longDesc.contains("#Antarctica"))
   }
+
+  @Test
+  fun durationScriptProfileScalesScenesAndWordBudgetsAccurately() {
+    val p15 = AiTextClient.computeDurationScriptProfile(15)
+    assertEquals(15, p15.durationSeconds)
+    assertEquals(3, p15.sceneCount)
+    assertEquals(listOf(15), p15.chapterDurations)
+    assertTrue(p15.totalWordBudget in 30..45)
+
+    val p30 = AiTextClient.computeDurationScriptProfile(30)
+    assertEquals(30, p30.durationSeconds)
+    assertEquals(2, p30.sceneCount)
+    assertEquals(listOf(15, 15), p30.chapterDurations)
+    assertEquals(p30.wordsPerScene.sum(), p30.totalWordBudget)
+    assertTrue(p30.totalWordBudget in 65..85)
+
+    val p120 = AiTextClient.computeDurationScriptProfile(120)
+    assertEquals(8, p120.sceneCount)
+    assertTrue(p120.totalWordBudget in 250..320)
+
+    val p600 = AiTextClient.computeDurationScriptProfile(600)
+    assertEquals(40, p600.sceneCount)
+    assertEquals(600, p600.chapterDurations.sum())
+    assertTrue(p600.totalWordBudget in 1350..1680)
+  }
 }

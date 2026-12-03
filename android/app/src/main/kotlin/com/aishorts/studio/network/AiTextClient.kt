@@ -13,6 +13,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+data class ScriptDurationProfile(
+  val durationSeconds: Int,
+  val chapterDurations: List<Int>,
+  val sceneCount: Int,
+  val wordsPerScene: List<Int>,
+  val totalWordBudget: Int,
+  val pacingTier: String,
+)
 
 class AiTextClient(
   private val preferences: AppPreferences,
@@ -27,6 +37,43 @@ class AiTextClient(
       .readTimeout(120, TimeUnit.SECONDS)
       .build()
 
+  suspend fun generateAutoScriptForDuration(
+    topic: String,
+    durationSec: Int,
+    language: String,
+    style: String,
+    aspectRatio: String = "9:16",
+    recipe: RecipePreset? = null,
+    theme: VisualThemePreset? = null,
+    onProgress: (String) -> Unit = {},
+  ): ScriptPlan {
+    val profile = computeDurationScriptProfile(durationSec)
+    return if (profile.chapterDurations.size > 1) {
+      generateLongFormPlan(
+        topic = topic,
+        language = language,
+        style = style,
+        chapterDurations = profile.chapterDurations,
+        aspectRatio = aspectRatio,
+        recipe = recipe,
+        theme = theme,
+        onProgress = onProgress,
+      )
+    } else {
+      onProgress("Writing ${profile.durationSeconds}s script (${profile.totalWordBudget}w target)...")
+      generateScriptPlan(
+        topic = topic,
+        language = language,
+        style = style,
+        sceneCount = profile.sceneCount,
+        aspectRatio = aspectRatio,
+        recipe = recipe,
+        theme = theme,
+        durationSec = profile.durationSeconds,
+      )
+    }
+  }
+
   suspend fun generateScriptPlan(
     topic: String,
     language: String,
@@ -36,8 +83,13 @@ class AiTextClient(
     recipe: RecipePreset? = null,
     theme: VisualThemePreset? = null,
     ingestedSource: IngestedSource? = null,
+    durationSec: Int = 15,
   ): ScriptPlan {
-    val provider = preferences.getTextProvider()
+    val clampedDur = durationSec.coerceIn(3, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
+    val profile = computeDurationScriptProfile(clampedDur)
+    val targetScenes = sceneCount.coerceAtLeast(1)
+    val avgWordsPerScene = maxOf(7, profile.totalWordBudget / targetScenes)
+    val isShortForm = aspectRatio != "16:9" && clampedDur <= 180
     val strategyContext = buildStrategyContext()
     val sourceBlock =
       ingestedSource?.let {
@@ -53,14 +105,19 @@ class AiTextClient(
     val themeLine =
       theme?.let { "Visual Theme (${it.label}): ${it.paletteDesc}" }.orEmpty()
     val formatLabel =
-      if (aspectRatio == "16:9") "widescreen 16:9 YouTube video" else "vertical 9:16 YouTube Short"
+      when {
+        aspectRatio == "16:9" -> "widescreen 16:9 YouTube video"
+        isShortForm -> "vertical 9:16 YouTube Short"
+        else -> "vertical 9:16 long-form YouTube video"
+      }
 
     val prompt =
       """
       Create a high-retention $formatLabel plan about: $topic
+      Exact target video duration: ${clampedDur}s (${profile.pacingTier}, total spoken budget ~${profile.totalWordBudget} words at natural ~2.4 words/sec pacing)
       Language: $language
       Tone/Style: $style
-      Number of scenes: $sceneCount
+      Number of scenes: $targetScenes (~$avgWordsPerScene spoken words per scene so the narration fills ${clampedDur}s cleanly)
       $recipeLine
       $themeLine
       $strategyContext
@@ -69,9 +126,9 @@ class AiTextClient(
       Return ONLY valid JSON matching:
       {
         "hook": "punchy 1-sentence opening hook",
-        "title": "catchy YouTube title under 65 chars${if (aspectRatio != "16:9") " with #Shorts" else ""}",
-        "description": "2-sentence description with source context and CTA",
-        "hashtags": ["${if (aspectRatio != "16:9") "Shorts" else "Mystery"}", "tag2", "tag3"],
+        "title": "catchy YouTube title under 65 chars${if (isShortForm) " with #Shorts" else ""}",
+        "description": "2-sentence YouTube description tailored for a ${clampedDur}s watch session with CTA",
+        "hashtags": ["${if (isShortForm) "Shorts" else "Mystery"}", "tag2", "tag3"],
         "video_prompt": "vivid $aspectRatio visual direction matching the theme with zero screen watermarks",
         "facebook_caption": "engaging Facebook Reels/Video caption ending with a theory question",
         "pinned_comment": "A/B choice pinned comment to spark replies",
@@ -81,7 +138,7 @@ class AiTextClient(
         "thumbnail_prompt": "high-contrast dramatic focal YouTube thumbnail visual composition with strong silhouette/artifact lighting and zero text overlays",
         "scenes": [
           {
-            "narration": "1 short spoken sentence (~3-4 seconds)",
+            "narration": "spoken narration (~$avgWordsPerScene words) precisely timed for one segment of the ${clampedDur}s video",
             "visual_prompt": "vivid $aspectRatio scene visual description matching theme aesthetics",
             "caption_text": "max 5 words on-screen caption",
             "sfx_cue": "specific sound effects synced to the visuals (e.g. heavy iron hatch slam, Geiger counter clicks)",
@@ -92,6 +149,7 @@ class AiTextClient(
           }
         ]
       }
+      Produce EXACTLY $targetScenes objects inside "scenes".
       Guidance for autonomous creative direction:
       - recommended_voice_id: choose the best fit from "charon", "onyx", "baritone", "blend", "adam" (use "charon" for calm informative, documentary, or mystery authority).
       - recommended_theme_id: choose the best fit from "blueprint", "torchlight", "telegraph", "crimson", "sonar", "copper".
@@ -108,6 +166,7 @@ class AiTextClient(
       scenes = parsed.scenes.mapIndexed { idx, scene -> normalizeScene(scene, idx + 1, topic) },
       aspectRatio = aspectRatio,
       theme = theme,
+      targetDurationSec = clampedDur,
       defaultPinned = "What's your theory on $topic? A) Hidden real history B) Unexplained myth",
       defaultFacebook = "${parsed.title.replace("#Shorts", "", ignoreCase = true).trim()} — What do you think?",
     )
@@ -129,11 +188,16 @@ class AiTextClient(
     onProgress: (String) -> Unit = {},
   ): ScriptPlan {
     val totalChapters = chapterDurations.size.coerceAtLeast(1)
+    val totalSec = chapterDurations.sum()
+    val profile = computeDurationScriptProfile(totalSec)
     if (totalChapters <= 10) {
-      val totalSec = chapterDurations.sum()
-      onProgress("Writing ${totalChapters}-chapter script (${totalSec}s)...")
+      onProgress("Writing ${totalChapters}-chapter script (${totalSec}s, ~${profile.totalWordBudget}w)...")
       return generateScriptPlan(
-        topic = "$topic (create a cohesive $totalChapters-part ${totalSec}-second narrative without #Shorts filler if widescreen)",
+        topic =
+          "$topic (structure into $totalChapters distinct sequential chapters paced for ${totalSec}s total: ${
+            chapterDurations.mapIndexed { i, d -> "Ch${i + 1}=${d}s (~${profile.wordsPerScene.getOrElse(i) { 32 }}w)" }
+              .joinToString(", ")
+          })",
         language = language,
         style = style,
         sceneCount = totalChapters,
@@ -141,6 +205,7 @@ class AiTextClient(
         recipe = recipe,
         theme = theme,
         ingestedSource = ingestedSource,
+        durationSec = totalSec,
       )
     }
 
@@ -154,7 +219,7 @@ class AiTextClient(
         "Channel Recipe (${it.name}): ${it.promptInstruction}"
       }.orEmpty()
     val themeLine = theme?.let { "Visual Theme (${it.label}): ${it.paletteDesc}" }.orEmpty()
-    val totalMinutes = String.format("%.1f", chapterDurations.sum() / 60.0)
+    val totalMinutes = String.format("%.1f", totalSec / 60.0)
     val formatLabel =
       if (aspectRatio == "16:9") "widescreen 16:9 long-form YouTube video" else "vertical 9:16 series video"
 
@@ -168,14 +233,18 @@ class AiTextClient(
       val startNum = offset + 1
       val endNum = offset + count
       val batchDurLines =
-        (0 until count).joinToString(", ") { i -> "Ch${startNum + i}=${chapterDurations[offset + i]}s" }
-      onProgress("Writing script chapters $startNum–$endNum of $totalChapters...")
+        (0 until count).joinToString(", ") { i ->
+          val chSec = chapterDurations[offset + i]
+          val chWords = profile.wordsPerScene.getOrElse(offset + i) { (chSec * 2.4).roundToInt() }
+          "Ch${startNum + i}=${chSec}s (~${chWords}w)"
+        }
+      onProgress("Writing script chapters $startNum–$endNum of $totalChapters (${totalMinutes}m)...")
 
       if (offset == 0) {
         val firstPrompt =
           """
-          Create Part 1 (chapters $startNum to $endNum out of $totalChapters total chapters, ~$totalMinutes min overall) of a cohesive $formatLabel about: $topic
-          Chapter durations: $batchDurLines
+          Create Part 1 (chapters $startNum to $endNum out of $totalChapters total chapters, ~$totalMinutes min / ${totalSec}s overall, ~${profile.totalWordBudget} words total, ${profile.pacingTier}) of a cohesive $formatLabel about: $topic
+          Chapter timing & word targets: $batchDurLines
           Language: $language
           Tone/Style: $style
           $recipeLine
@@ -197,10 +266,8 @@ class AiTextClient(
             "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
             "thumbnail_prompt": "high-contrast dramatic focal YouTube thumbnail visual composition matching the video topic with zero text overlays",
             "scenes": [
-            "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
-            "scenes": [
               {
-                "narration": "clear 2-3 sentence spoken voiceover (~35 words) timed to chapter duration",
+                "narration": "clear spoken voiceover hitting that chapter's target word count (~2.4 words/sec)",
                 "visual_prompt": "vivid $aspectRatio cinematic scene description continuous with previous chapter",
                 "caption_text": "max 5 words chapter beat caption",
                 "sfx_cue": "specific sound effects synced to chapter visuals",
@@ -234,9 +301,9 @@ class AiTextClient(
         val nextPrompt =
           """
           Continue the $formatLabel titled "${basePlan?.title.orEmpty().ifBlank { topic }}" about: $topic
-          Write Part ${(offset / batchSize) + 1}: chapters $startNum to $endNum out of $totalChapters total chapters.
+          Write Part ${(offset / batchSize) + 1}: chapters $startNum to $endNum out of $totalChapters total chapters (${totalMinutes}m total).
           ${if (endNum == totalChapters) "Include a strong wrap-up and call-to-action in chapter $endNum." else "Maintain smooth narrative momentum toward upcoming chapters."}
-          Chapter durations: $batchDurLines
+          Chapter timing & word targets: $batchDurLines
           Language: $language
           Tone/Style: $style
           $themeLine
@@ -249,7 +316,7 @@ class AiTextClient(
           {
             "scenes": [
               {
-                "narration": "clear 2-3 sentence spoken voiceover (~35 words) continuing seamlessly",
+                "narration": "clear spoken voiceover hitting that chapter's target word count (~2.4 words/sec) continuing seamlessly",
                 "visual_prompt": "vivid $aspectRatio cinematic visual description matching earlier style",
                 "caption_text": "max 5 words chapter beat caption",
                 "sfx_cue": "specific sound effects synced to chapter visuals",
@@ -283,6 +350,7 @@ class AiTextClient(
       scenes = allScenes,
       aspectRatio = aspectRatio,
       theme = theme,
+      targetDurationSec = totalSec,
       defaultPinned = "Which chapter of $topic surprised you most? Reply below!",
       defaultFacebook = "${plan.title.trim()} — Which part stood out most?",
     )
@@ -350,6 +418,7 @@ class AiTextClient(
     scenes: List<ScenePlan>,
     aspectRatio: String,
     theme: VisualThemePreset?,
+    targetDurationSec: Int,
     defaultPinned: String,
     defaultFacebook: String,
   ): ScriptPlan {
@@ -389,6 +458,7 @@ class AiTextClient(
       recommended_voice_id = pickedVoice,
       recommended_theme_id = pickedTheme,
       thumbnail_prompt = thumbPrompt,
+      target_duration_seconds = targetDurationSec,
       scenes = scenes,
     )
   }
@@ -680,6 +750,45 @@ class AiTextClient(
     }
 
   companion object {
+    fun computeDurationScriptProfile(totalSeconds: Int): ScriptDurationProfile {
+      val clamped = totalSeconds.coerceIn(3, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
+      val chapters = GeminiRestClient.computeChapterDurations(clamped)
+      return if (chapters.size <= 1) {
+        val scenes =
+          when {
+            clamped <= 6 -> 1
+            clamped <= 11 -> 2
+            else -> 3
+          }
+        val baseWords = maxOf(7, ((clamped * 2.4).roundToInt() / scenes))
+        val words = List(scenes) { baseWords }
+        ScriptDurationProfile(
+          durationSeconds = clamped,
+          chapterDurations = chapters,
+          sceneCount = scenes,
+          wordsPerScene = words,
+          totalWordBudget = words.sum(),
+          pacingTier = "Punchy Fast-Hook Short (${clamped}s)",
+        )
+      } else {
+        val words = chapters.map { chSec -> (chSec * 2.4).roundToInt().coerceIn(7, 42) }
+        val tier =
+          when {
+            clamped <= 45 -> "Tight Multi-Beat Narrative (${clamped}s)"
+            clamped <= 150 -> "Structured Deep-Dive (${clamped / 60}m)"
+            else -> "Full Documentary Arc (${clamped / 60}m)"
+          }
+        ScriptDurationProfile(
+          durationSeconds = clamped,
+          chapterDurations = chapters,
+          sceneCount = chapters.size,
+          wordsPerScene = words,
+          totalWordBudget = words.sum(),
+          pacingTier = tier,
+        )
+      }
+    }
+
     fun extractJsonBlock(raw: String): String {
       val stripped =
         raw.trim()

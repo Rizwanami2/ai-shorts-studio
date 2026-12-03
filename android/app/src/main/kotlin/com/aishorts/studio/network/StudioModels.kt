@@ -53,6 +53,7 @@ data class ScriptPlan(
   val recommended_voice_id: String = "",
   val recommended_theme_id: String = "",
   val thumbnail_prompt: String = "",
+  val target_duration_seconds: Int = 0,
 )
 
 data class VideoItem(
