@@ -687,6 +687,7 @@ fun LibraryScreen(
               isBusy = true
               isError = false
               statusText = "Uploading to YouTube Data API v3..."
+              val thumbUploadFile = (current.cover_path ?: current.thumbnail_path)?.let(::File)
               val result =
                 youTubeClient.uploadShort(
                   videoFile = File(current.file_path),
@@ -694,7 +695,8 @@ fun LibraryScreen(
                   description = uploadDescription,
                   tags = tagsList,
                   privacyStatus = uploadPrivacy,
-                  isShort = current.aspect_ratio != "16:9",
+                  isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
+                  thumbnailFile = thumbUploadFile,
                 )
               result.onSuccess { res ->
                 val updated =
@@ -706,7 +708,9 @@ fun LibraryScreen(
                   )
                 selectedVideo = updated
                 refreshLibrary()
-                statusText = "Published! ${res.shortsUrl}"
+                statusText =
+                  if (res.thumbnailUploaded) "Published with thumbnail! ${res.shortsUrl}"
+                  else "Published! ${res.shortsUrl}"
               }.onFailure { err ->
                 isError = true
                 statusText = "Upload error: ${err.message}"

@@ -8,6 +8,9 @@ import com.aishorts.studio.network.ScenePlan
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.UrlIngestService
 import com.aishorts.studio.network.YouTubeClient
+import com.aishorts.studio.ui.screens.LONG_DURATION_PRESETS
+import com.aishorts.studio.ui.screens.cycleDurationPreset
+import com.aishorts.studio.ui.screens.formatDurationLabel
 import com.aishorts.studio.util.GitHubUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -240,5 +243,67 @@ class StandaloneStudioTests {
     assertTrue(prompt.contains("slow macro push-in"))
     assertTrue(prompt.contains("minimalist cello pulse fading in"))
     assertTrue(prompt.contains("deep sub-bass drone"))
+  }
+
+  @Test
+  fun studioDurationPresetsLabelsCyclingAndChapterSplittingMatchSpec() {
+    val expectedPresets = listOf(15, 30, 60, 120, 300, 480, 600)
+    assertEquals(expectedPresets, LONG_DURATION_PRESETS)
+    assertFalse(LONG_DURATION_PRESETS.contains(5))
+    assertFalse(LONG_DURATION_PRESETS.contains(10))
+    assertFalse(LONG_DURATION_PRESETS.contains(180))
+
+    assertEquals(
+      listOf("15s", "30s", "1m", "2m", "5m", "8m", "10m"),
+      LONG_DURATION_PRESETS.map { formatDurationLabel(it) },
+    )
+
+    val visited = mutableListOf<Int>()
+    var current = LONG_DURATION_PRESETS.first()
+    repeat(LONG_DURATION_PRESETS.size) {
+      visited.add(current)
+      current = cycleDurationPreset(current)
+    }
+    assertEquals(expectedPresets, visited)
+    assertEquals(15, current)
+
+    assertEquals(15, cycleDurationPreset(5))
+    assertEquals(15, cycleDurationPreset(10))
+    assertEquals(15, cycleDurationPreset(180))
+    assertEquals(15, cycleDurationPreset(-1))
+    assertEquals(15, cycleDurationPreset(999))
+
+    for (preset in expectedPresets) {
+      val chapters = GeminiRestClient.computeChapterDurations(preset)
+      assertTrue(chapters.isNotEmpty())
+      assertEquals(preset, chapters.sum())
+      assertTrue(chapters.all { it in 3..15 })
+    }
+  }
+
+  @Test
+  fun youtubeUploadDescriptionFormatsHashtagsCleanly() {
+    val shortDesc =
+      YouTubeClient.buildUploadDescription(
+        description = "Beneath the waves lies a sunken marble library.",
+        hashtags = listOf("History", "#Mystery", "mystery", "Ancient"),
+        title = "The Sunken Library",
+        isShort = true,
+      )
+    assertTrue(shortDesc.contains("#Shorts"))
+    assertTrue(shortDesc.contains("#History"))
+    assertTrue(shortDesc.contains("#Mystery"))
+    assertTrue(shortDesc.contains("#Ancient"))
+
+    val longDesc =
+      YouTubeClient.buildUploadDescription(
+        description = "Full 10-minute documentary exploring Antarctica's subglacial lakes. #Science",
+        hashtags = listOf("science", "Documentary", "Antarctica"),
+        title = "Secrets Under Antarctica",
+        isShort = false,
+      )
+    assertFalse(longDesc.contains("#Shorts"))
+    assertTrue(longDesc.contains("#Documentary"))
+    assertTrue(longDesc.contains("#Antarctica"))
   }
 }

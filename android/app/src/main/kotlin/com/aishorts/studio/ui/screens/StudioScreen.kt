@@ -1,7 +1,9 @@
 package com.aishorts.studio.ui.screens
 
+import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,11 +24,14 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +58,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.aishorts.studio.data.AppPreferences
@@ -63,9 +71,11 @@ import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.ScenePlan
 import com.aishorts.studio.network.ScriptPlan
 import com.aishorts.studio.network.VideoItem
+import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
 import com.aishorts.studio.util.CoverGenerator
+import com.aishorts.studio.util.MediaHelper
 import com.aishorts.studio.util.VideoUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,9 +89,9 @@ import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
-private val LONG_DURATION_PRESETS = listOf(5, 10, 15, 60, 180, 300, 600)
+internal val LONG_DURATION_PRESETS = listOf(15, 30, 60, 120, 300, 480, 600)
 
-private fun formatDurationLabel(seconds: Int): String =
+internal fun formatDurationLabel(seconds: Int): String =
   if (seconds >= 60) {
     val mins = seconds / 60
     val rem = seconds % 60
@@ -89,6 +99,12 @@ private fun formatDurationLabel(seconds: Int): String =
   } else {
     "${seconds}s"
   }
+
+internal fun cycleDurationPreset(currentSeconds: Int): Int {
+  val idx = LONG_DURATION_PRESETS.indexOf(currentSeconds)
+  return if (idx >= 0) LONG_DURATION_PRESETS[(idx + 1) % LONG_DURATION_PRESETS.size]
+  else LONG_DURATION_PRESETS.first()
+}
 
 private fun sanitizeJobKey(topic: String, durationSec: Int, ratio: String, resolution: String, themeId: String): String {
   val slug = topic.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32).ifBlank { "video" }
@@ -167,6 +183,7 @@ fun StudioScreen(
   store: LocalShortsStore,
   gemini: GeminiRestClient,
   aiText: AiTextClient,
+  youTubeClient: YouTubeClient? = null,
   initialTopic: String? = null,
   onTopicConsumed: () -> Unit = {},
   onOpenSettings: () -> Unit,
@@ -190,15 +207,24 @@ fun StudioScreen(
   var selectedVoice by remember { mutableStateOf(ChannelRecipes.VOICE_PRESETS.first()) }
   var language by remember { mutableStateOf("en") }
   var style by remember { mutableStateOf("cinematic") }
+  var autoUploadToYouTube by remember { mutableStateOf(false) }
+  var autoUploadPrivacy by remember { mutableStateOf("private") }
 
   var topic by remember { mutableStateOf("") }
   var title by remember { mutableStateOf("") }
   var description by remember { mutableStateOf("") }
-  var hashtagsText by remember { mutableStateOf("#Shorts #AIShorts") }
+  var hashtagsText by remember { mutableStateOf("") }
   var scriptPlan by remember { mutableStateOf<ScriptPlan?>(null) }
   var editScriptExpanded by remember { mutableStateOf(false) }
 
   var showCustomizeSheet by remember { mutableStateOf(false) }
+  var showStudioUploadDialog by remember { mutableStateOf(false) }
+  var studioUploadTitle by remember { mutableStateOf("") }
+  var studioUploadDesc by remember { mutableStateOf("") }
+  var studioUploadTagsText by remember { mutableStateOf("") }
+  var studioUploadPrivacy by remember { mutableStateOf("private") }
+  var isUploadingFromStudio by remember { mutableStateOf(false) }
+
   var isWritingScript by remember { mutableStateOf(false) }
   var regeneratingSceneIdx by remember { mutableIntStateOf(-1) }
   var isBoostingSeo by remember { mutableStateOf(false) }
@@ -221,8 +247,14 @@ fun StudioScreen(
   val activeTextProvider = preferences.getTextProvider()
   val hasTextKey = preferences.getProviderApiKey(activeTextProvider).isNotEmpty()
   val hasGeminiKey = preferences.getGeminiApiKey().isNotEmpty()
-  val busy = isWritingScript || isGenerating || isBoostingSeo || regeneratingSceneIdx >= 0
-  val effectiveDuration = duration.coerceIn(5, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
+  val ytStatus = youTubeClient?.getStatus()
+  val busy =
+    isWritingScript ||
+      isGenerating ||
+      isBoostingSeo ||
+      isUploadingFromStudio ||
+      regeneratingSceneIdx >= 0
+  val effectiveDuration = duration.coerceIn(15, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
   val activeChapterCount = GeminiRestClient.computeChapterDurations(effectiveDuration).size
 
   val parsedTags =
@@ -328,12 +360,7 @@ fun StudioScreen(
         FilterChip(
           selected = effectiveDuration > GeminiRestClient.MAX_SINGLE_CLIP_SECONDS,
           enabled = !busy,
-          onClick = {
-            val idx = LONG_DURATION_PRESETS.indexOf(effectiveDuration)
-            duration =
-              if (idx >= 0) LONG_DURATION_PRESETS[(idx + 1) % LONG_DURATION_PRESETS.size]
-              else 15
-          },
+          onClick = { duration = cycleDurationPreset(effectiveDuration) },
           label = {
             Text(
               if (activeChapterCount > 1) "${formatDurationLabel(effectiveDuration)} (${activeChapterCount}ch)"
@@ -574,8 +601,15 @@ fun StudioScreen(
                 val resultTags =
                   parsedTags.ifEmpty {
                     plan?.hashtags?.takeIf { it.isNotEmpty() }
-                      ?: if (aspectRatio == "9:16") listOf("Shorts", "Mystery", "History")
+                      ?: if (aspectRatio == "9:16" && effectiveDuration <= 180) listOf("Shorts", "Mystery", "History")
                       else listOf("Mystery", "Documentary", "History")
+                  }
+                title = resultTitle
+                description = resultDesc
+                hashtagsText =
+                  resultTags.joinToString(" ") { tag ->
+                    val clean = tag.trim()
+                    if (clean.startsWith("#")) clean else "#$clean"
                   }
                 val fbCaption = plan?.facebook_caption.orEmpty()
                 val pinnedComment = plan?.pinned_comment.orEmpty()
@@ -727,11 +761,33 @@ fun StudioScreen(
                   }
                 }
 
-                statusText = "Creating Cover PNG & saving..."
-                progress = 93
-                val item =
+                statusText = "Creating AI Thumbnail & Cover PNG..."
+                progress = 90
+                if (narratedMode) {
+                  val thumbPrompt =
+                    plan?.thumbnail_prompt?.takeIf { it.isNotBlank() }
+                      ?: "High-contrast dramatic YouTube cover artwork for $resultTitle ($cleanTopic), ${chosenTheme.paletteDesc}, focal cinematic subject, zero text"
+                  runCatching {
+                    gemini.generateKeyframeImage(
+                      apiKey = geminiKey,
+                      prompt = thumbPrompt,
+                      aspectRatio = aspectRatio,
+                    )
+                  }.onSuccess { (imgBytes, _) ->
+                    withContext(Dispatchers.IO) {
+                      thumbFile.parentFile?.mkdirs()
+                      thumbFile.writeBytes(imgBytes)
+                    }
+                  }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                  }
+                }
+                progress = 94
+                var savedItem =
                   withContext(Dispatchers.IO) {
-                    val hasThumb = VideoUtil.extractThumbnail(outFile, thumbFile)
+                    val hasThumb =
+                      (thumbFile.exists() && thumbFile.length() > 512L) ||
+                        VideoUtil.extractThumbnail(outFile, thumbFile)
                     val hasCover =
                       CoverGenerator.generateCoverPng(
                         context = context,
@@ -769,11 +825,40 @@ fun StudioScreen(
                       )
                     )
                   }
+                var finalStatus =
+                  "Done! Auto-generated MP4, AI Thumbnail, Title, Description & Hashtags."
+                if (autoUploadToYouTube && youTubeClient?.getStatus()?.isAuthorized == true) {
+                  statusText = "Auto-uploading video & thumbnail to YouTube ($autoUploadPrivacy)..."
+                  progress = 97
+                  val thumbToUpload = (savedItem.cover_path ?: savedItem.thumbnail_path)?.let(::File)
+                  youTubeClient.uploadShort(
+                    videoFile = File(savedItem.file_path),
+                    title = savedItem.title,
+                    description = savedItem.description,
+                    tags = savedItem.hashtags,
+                    privacyStatus = autoUploadPrivacy,
+                    isShort = savedItem.aspect_ratio != "16:9" && savedItem.duration_seconds <= 180.0,
+                    thumbnailFile = thumbToUpload,
+                  ).onSuccess { ytRes ->
+                    savedItem =
+                      store.upsertVideo(
+                        savedItem.copy(
+                          youtube_video_id = ytRes.videoId,
+                          youtube_url = ytRes.shortsUrl,
+                        )
+                      )
+                    finalStatus =
+                      if (ytRes.thumbnailUploaded) "Uploaded to YouTube with Thumbnail! ${ytRes.shortsUrl}"
+                      else "Uploaded to YouTube! ${ytRes.shortsUrl}"
+                  }.onFailure { err ->
+                    finalStatus =
+                      "Saved locally, YouTube auto-upload failed: ${err.message}"
+                  }
+                }
                 progress = 100
-                generatedVideo = item
+                generatedVideo = savedItem
                 isError = false
-                statusText =
-                  "Done! Saved ${formatDurationLabel(item.duration_seconds.roundToInt())} MP4 & Cover PNG."
+                statusText = finalStatus
               } catch (_: CancellationException) {
                 outFile.delete()
                 thumbFile.delete()
@@ -998,29 +1083,223 @@ fun StudioScreen(
     }
 
     generatedVideo?.let { video ->
+      val coverPath = video.cover_path ?: video.thumbnail_path
+      val coverBitmap =
+        remember(coverPath) {
+          coverPath?.let { p -> BitmapFactory.decodeFile(p)?.asImageBitmap() }
+        }
       StudioCard(highlighted = true) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Spacer(Modifier.width(8.dp))
-          Column(modifier = Modifier.weight(1f)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (coverBitmap != null) {
+            Image(
+              bitmap = coverBitmap,
+              contentDescription = "AI Generated Thumbnail",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.size(width = 84.dp, height = 112.dp).clip(RoundedCornerShape(10.dp)),
+            )
+          } else {
+            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          }
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(video.title, style = MaterialTheme.typography.titleMedium)
             Text(
-              "${video.aspect_ratio} • ${formatDurationLabel(video.duration_seconds.roundToInt())} • ${video.resolution} • ${video.template_used}",
+              "${video.aspect_ratio} • ${formatDurationLabel(video.duration_seconds.roundToInt())} • ${video.resolution} • ${video.voice_used}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (video.description.isNotBlank()) {
+              Text(
+                video.description,
+                maxLines = 2,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            if (video.hashtags.isNotEmpty()) {
+              Text(
+                video.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" },
+                maxLines = 2,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            video.youtube_url?.let { url ->
+              StatusPill(text = "Published on YouTube", positive = true)
+            }
           }
         }
-        Button(
-          onClick = { onVideoGenerated(video) },
-          shape = RoundedCornerShape(12.dp),
+        Row(
           modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(Icons.Default.PlayArrow, contentDescription = null)
-          Spacer(Modifier.width(6.dp))
-          Text("Open in Library & Publish")
+          if (video.youtube_url != null) {
+            OutlinedButton(
+              onClick = { MediaHelper.openUrlInBrowser(context, video.youtube_url) },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Watch on YouTube")
+            }
+          } else {
+            Button(
+              onClick = {
+                studioUploadTitle = video.title
+                studioUploadDesc = video.description
+                studioUploadTagsText = video.hashtags.joinToString(", ")
+                studioUploadPrivacy = autoUploadPrivacy
+                showStudioUploadDialog = true
+              },
+              enabled = !busy,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Upload to YouTube")
+            }
+          }
+          OutlinedButton(
+            onClick = { onVideoGenerated(video) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Library")
+          }
         }
       }
+    }
+
+    if (showStudioUploadDialog && generatedVideo != null) {
+      val current = generatedVideo!!
+      AlertDialog(
+        onDismissRequest = { if (!isUploadingFromStudio) showStudioUploadDialog = false },
+        title = { Text("Upload Video & Thumbnail") },
+        text = {
+          Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            StatusPill(
+              text =
+                if (ytStatus?.isAuthorized == true) "Connected: ${ytStatus.channelTitle ?: "YouTube"}"
+                else "Connect YouTube in Settings or Share via App",
+              positive = ytStatus?.isAuthorized == true,
+            )
+            OutlinedTextField(
+              value = studioUploadTitle,
+              onValueChange = { studioUploadTitle = it },
+              label = { Text("Title") },
+              singleLine = true,
+            )
+            OutlinedTextField(
+              value = studioUploadDesc,
+              onValueChange = { studioUploadDesc = it },
+              label = { Text("Description") },
+              minLines = 2,
+            )
+            OutlinedTextField(
+              value = studioUploadTagsText,
+              onValueChange = { studioUploadTagsText = it },
+              label = { Text("Hashtags / Tags (comma separated)") },
+              singleLine = true,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              listOf("private", "unlisted", "public").forEach { modeOpt ->
+                FilterChip(
+                  selected = studioUploadPrivacy == modeOpt,
+                  onClick = { studioUploadPrivacy = modeOpt },
+                  label = { Text(modeOpt) },
+                )
+              }
+            }
+            OutlinedButton(
+              onClick = {
+                showStudioUploadDialog = false
+                try {
+                  MediaHelper.shareToYouTubeApp(
+                    context = context,
+                    videoFile = File(current.file_path),
+                    title = studioUploadTitle,
+                    description = studioUploadDesc,
+                  )
+                } catch (e: Exception) {
+                  isError = true
+                  statusText = "Share failed: ${e.message}"
+                }
+              },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Share to YouTube App")
+            }
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              if (youTubeClient == null || ytStatus?.isAuthorized != true) {
+                showStudioUploadDialog = false
+                onOpenSettings()
+                return@Button
+              }
+              showStudioUploadDialog = false
+              scope.launch {
+                isUploadingFromStudio = true
+                isError = false
+                statusText = "Uploading video, metadata & AI thumbnail to YouTube..."
+                val tagsList =
+                  studioUploadTagsText
+                    .split(",")
+                    .map { it.trim().removePrefix("#") }
+                    .filter { it.isNotEmpty() }
+                val thumbFile = (current.cover_path ?: current.thumbnail_path)?.let(::File)
+                youTubeClient.uploadShort(
+                  videoFile = File(current.file_path),
+                  title = studioUploadTitle,
+                  description = studioUploadDesc,
+                  tags = tagsList,
+                  privacyStatus = studioUploadPrivacy,
+                  isShort = current.aspect_ratio != "16:9" && current.duration_seconds <= 180.0,
+                  thumbnailFile = thumbFile,
+                ).onSuccess { res ->
+                  generatedVideo =
+                    store.upsertVideo(
+                      current.copy(
+                        title = studioUploadTitle.take(100),
+                        description = studioUploadDesc,
+                        hashtags = tagsList,
+                        youtube_video_id = res.videoId,
+                        youtube_url = res.shortsUrl,
+                      )
+                    )
+                  isError = false
+                  statusText =
+                    if (res.thumbnailUploaded) "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
+                    else "Uploaded to YouTube! ${res.shortsUrl}"
+                }.onFailure { err ->
+                  isError = true
+                  statusText = "Upload error: ${err.message}"
+                }
+                isUploadingFromStudio = false
+              }
+            },
+          ) {
+            Text(if (ytStatus?.isAuthorized == true) "Upload Now" else "Connect YouTube")
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { showStudioUploadDialog = false }) { Text("Cancel") }
+        },
+      )
     }
   }
 
@@ -1176,6 +1455,41 @@ fun StudioScreen(
               onClick = { style = key },
               label = { Text(label) },
             )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-Upload to YouTube", style = MaterialTheme.typography.titleSmall)
+            Text(
+              if (ytStatus?.isAuthorized == true) {
+                "Auto-publish MP4, title, description, hashtags & AI thumbnail ($autoUploadPrivacy)"
+              } else {
+                "Connect YouTube in Settings to enable hands-free upload"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = autoUploadToYouTube && ytStatus?.isAuthorized == true,
+            enabled = ytStatus?.isAuthorized == true,
+            onCheckedChange = { autoUploadToYouTube = it },
+          )
+        }
+        if (autoUploadToYouTube && ytStatus?.isAuthorized == true) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("private", "unlisted", "public").forEach { modeOpt ->
+              FilterChip(
+                selected = autoUploadPrivacy == modeOpt,
+                onClick = { autoUploadPrivacy = modeOpt },
+                label = { Text(modeOpt) },
+              )
+            }
           }
         }
 

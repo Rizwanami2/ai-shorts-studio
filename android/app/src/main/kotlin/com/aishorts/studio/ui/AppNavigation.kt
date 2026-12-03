@@ -189,6 +189,7 @@ fun AppNavigation() {
             store = store,
             gemini = gemini,
             aiText = aiText,
+            youTubeClient = youTubeClient,
             initialTopic = pendingStudioTopic,
             onTopicConsumed = { pendingStudioTopic = null },
             onOpenSettings = { currentTab = AppTab.SETTINGS },

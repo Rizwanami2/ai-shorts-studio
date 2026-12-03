@@ -78,6 +78,7 @@ class AiTextClient(
         "sound_design_summary": "cohesive voice pace, music instrumentation, and ambient soundscape direction",
         "recommended_voice_id": "charon|onyx|baritone|blend|adam (pick charon for calm informative/documentary/mystery authority)",
         "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
+        "thumbnail_prompt": "high-contrast dramatic focal YouTube thumbnail visual composition with strong silhouette/artifact lighting and zero text overlays",
         "scenes": [
           {
             "narration": "1 short spoken sentence (~3-4 seconds)",
@@ -193,6 +194,9 @@ class AiTextClient(
             "pinned_comment": "A/B choice pinned comment to spark replies",
             "sound_design_summary": "cohesive voice pace, music instrumentation, and ambient soundscape direction across chapters",
             "recommended_voice_id": "charon|onyx|baritone|blend|adam (pick charon for calm informative/documentary/mystery authority)",
+            "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
+            "thumbnail_prompt": "high-contrast dramatic focal YouTube thumbnail visual composition matching the video topic with zero text overlays",
+            "scenes": [
             "recommended_theme_id": "blueprint|torchlight|telegraph|crimson|sonar|copper",
             "scenes": [
               {
@@ -370,6 +374,9 @@ class AiTextClient(
     val soundSummary =
       plan.sound_design_summary.takeIf { !it.isNullOrBlank() }
         ?: "Clear studio narration paced cleanly over atmospheric underscore and crisp timed SFX."
+    val thumbPrompt =
+      plan.thumbnail_prompt.takeIf { !it.isNullOrBlank() }
+        ?: "Dramatic high-contrast YouTube thumbnail focal artwork for ${plan.title.ifBlank { "this story" }}, crisp rim lighting, zero text overlays"
     return plan.copy(
       recommended_ist_slot =
         plan.recommended_ist_slot.takeIf { !it.isNullOrBlank() }
@@ -381,6 +388,7 @@ class AiTextClient(
       sound_design_summary = soundSummary,
       recommended_voice_id = pickedVoice,
       recommended_theme_id = pickedTheme,
+      thumbnail_prompt = thumbPrompt,
       scenes = scenes,
     )
   }

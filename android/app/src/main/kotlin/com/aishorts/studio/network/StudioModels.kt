@@ -52,6 +52,7 @@ data class ScriptPlan(
   val sound_design_summary: String = "",
   val recommended_voice_id: String = "",
   val recommended_theme_id: String = "",
+  val thumbnail_prompt: String = "",
 )
 
 data class VideoItem(
@@ -94,6 +95,8 @@ data class YouTubeStatus(
 data class YouTubeUploadResult(
   val videoId: String,
   val shortsUrl: String,
+  val thumbnailUploaded: Boolean = false,
+  val thumbnailMessage: String? = null,
 )
 
 data class RecipePreset(

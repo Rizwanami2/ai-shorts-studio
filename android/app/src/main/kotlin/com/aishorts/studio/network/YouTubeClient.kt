@@ -2,6 +2,8 @@ package com.aishorts.studio.network
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import com.aishorts.studio.data.AppPreferences
@@ -17,6 +19,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -45,9 +48,42 @@ class YouTubeClient(private val preferences: AppPreferences) {
       "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true"
     private const val YT_UPLOAD_URL =
       "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+    private const val YT_THUMBNAIL_UPLOAD_BASE =
+      "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
     private const val YT_API_BASE = "https://www.googleapis.com/youtube/v3"
     private const val SCOPES =
       "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl"
+
+    fun buildUploadDescription(
+      description: String,
+      hashtags: List<String>,
+      title: String,
+      isShort: Boolean,
+    ): String {
+      val base = description.trim()
+      val cleanTags =
+        hashtags
+          .map { it.trim().removePrefix("#").replace(Regex("\\s+"), "") }
+          .filter { it.isNotEmpty() }
+          .distinctBy { it.lowercase() }
+      val allTags =
+        if (isShort && cleanTags.none { it.equals("Shorts", ignoreCase = true) }) {
+          listOf("Shorts") + cleanTags
+        } else {
+          cleanTags
+        }
+      val existingLower = (base + "\n" + title).lowercase()
+      val missingHashLine =
+        allTags
+          .map { "#$it" }
+          .filter { tag -> !existingLower.contains(tag.lowercase()) }
+          .take(8)
+          .joinToString(" ")
+      return listOf(base, missingHashLine)
+        .filter { it.isNotBlank() }
+        .joinToString("\n\n")
+        .take(5000)
+    }
 
     fun computeMedian(values: List<Long>): Long {
       if (values.isEmpty()) return 0L
@@ -197,6 +233,7 @@ class YouTubeClient(private val preferences: AppPreferences) {
     tags: List<String>,
     privacyStatus: String,
     isShort: Boolean = true,
+    thumbnailFile: File? = null,
   ): Result<YouTubeUploadResult> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -209,15 +246,7 @@ class YouTubeClient(private val preferences: AppPreferences) {
           cleanTags.add(0, "Shorts")
         }
 
-        val finalDesc =
-          if (!isShort ||
-            description.contains("#shorts", ignoreCase = true) ||
-            title.contains("#shorts", ignoreCase = true)
-          ) {
-            description.trim()
-          } else {
-            listOf(description.trim(), "#Shorts").filter { it.isNotEmpty() }.joinToString("\n\n")
-          }
+        val finalDesc = buildUploadDescription(description, cleanTags, title, isShort)
 
         val metadata =
           JSONObject().apply {
@@ -225,7 +254,7 @@ class YouTubeClient(private val preferences: AppPreferences) {
               "snippet",
               JSONObject().apply {
                 put("title", title.trim().take(100))
-                put("description", finalDesc.take(5000))
+                put("description", finalDesc)
                 put("tags", JSONArray(cleanTags.take(15)))
                 put("categoryId", "22")
               },
@@ -272,12 +301,71 @@ class YouTubeClient(private val preferences: AppPreferences) {
             JSONObject(raw).getString("id")
           }
 
+        var thumbUploaded = false
+        var thumbMsg: String? = null
+        if (thumbnailFile != null && thumbnailFile.exists() && thumbnailFile.length() > 0L) {
+          val thumbRes = runCatching { uploadThumbnailBytes(accessToken, videoId, thumbnailFile) }
+          thumbUploaded = thumbRes.isSuccess
+          thumbMsg =
+            if (thumbRes.isSuccess) "Custom thumbnail uploaded"
+            else thumbRes.exceptionOrNull()?.message
+        }
+
         val url =
           if (isShort) "https://youtube.com/shorts/$videoId"
           else "https://youtube.com/watch?v=$videoId"
-        YouTubeUploadResult(videoId = videoId, shortsUrl = url)
+        YouTubeUploadResult(
+          videoId = videoId,
+          shortsUrl = url,
+          thumbnailUploaded = thumbUploaded,
+          thumbnailMessage = thumbMsg,
+        )
       }
     }
+
+  private fun uploadThumbnailBytes(
+    accessToken: String,
+    videoId: String,
+    thumbnailFile: File,
+  ) {
+    val maxBytes = 1_900_000L
+    val (payloadBytes, mime) =
+      if (thumbnailFile.length() <= maxBytes) {
+        val detectedMime =
+          if (thumbnailFile.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+        thumbnailFile.readBytes() to detectedMime
+      } else {
+        val bmp = BitmapFactory.decodeFile(thumbnailFile.absolutePath)
+          ?: error("Unable to decode thumbnail for compression.")
+        try {
+          var quality = 88
+          var bytes: ByteArray
+          do {
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            bytes = baos.toByteArray()
+            quality -= 10
+          } while (bytes.size > maxBytes && quality >= 50)
+          bytes to "image/jpeg"
+        } finally {
+          bmp.recycle()
+        }
+      }
+
+    val thumbUrl = "$YT_THUMBNAIL_UPLOAD_BASE?videoId=${urlEnc(videoId)}&uploadType=media"
+    val req =
+      Request.Builder()
+        .url(thumbUrl)
+        .header("Authorization", "Bearer $accessToken")
+        .post(payloadBytes.toRequestBody(mime.toMediaType()))
+        .build()
+    http.newCall(req).execute().use { resp ->
+      val bodyStr = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        error("Thumbnail upload skipped (${resp.code}): ${bodyStr.take(180)}")
+      }
+    }
+  }
 
   suspend fun fetchChannelOutliers(
     channelQuery: String,
