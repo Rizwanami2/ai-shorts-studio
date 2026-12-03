@@ -1,0 +1,17 @@
+# Android
+*.iml
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+local.properties
+/.idea/
+android/.idea/
+*.apk
+*.aab
+*.dex
+
+# OS
+.DS_Store
+Thumbs.db

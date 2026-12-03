@@ -1,0 +1,33 @@
+# AI Shorts Studio (Standalone Online Android App)
+
+100% standalone, 100% online Android application (**zero backend server required**). Built with an Obsidian Dark & Antique Gold Material 3 interface (`Theme.kt`), all heavy AI video and audio generation runs directly in Google's cloud so your phone stays fast and cool:
+
+- **Studio (100% Cloud Video & Script Engine)**
+  - **Formats**: `9:16` Vertical Shorts/Reels (up to 15s initial, extendable up to 30s) AND `16:9` Widescreen Videos
+  - **6 Repetitious-Safe Visual Templates (`Auto-Rotate`)**: *Blueprint Cyan*, *Torchlight Stone*, *Telegraph Noir*, *Crimson Lore*, *Abyssal Sonar*, and *Desert Copper* — auto-rotated per video to help satisfy YouTube's Repetitious Content policy
+  - **Cloud Voice Vibes**: *Auto-Match*, *Dark Onyx*, *Warm Baritone*, *Thriller Blend*, and *Punchy Mystery*
+  - **Channel Recipes & Quick Topic Chips**: *Lost Relics*, *AI & Tech*, *History*, *Storytime*, *Quiz / Facts*, *Repo / App*, *Custom*
+  - **URL / GitHub Repo Ingest**: extract facts directly from articles or GitHub repos into scripts (with SSRF guards)
+  - **Scene-by-Scene Script Repair & SEO Preflight**: edit or regenerate individual scenes and boost title/hashtags before generation
+  - **Optional Extra Text AI Providers**: Gemini (`gemini-4-hydrogen`) default, with optional OpenAI, OpenRouter, or DeepSeek support for text scripts while cloud video runs on `gemini-omni-1.2-flash`
+- **Branded Cover PNG & Upload Package**
+  - Lightweight single-frame **Cover PNG** generator (`CoverGenerator.kt`) with your customizable Brand Stamp, saveable directly to `Pictures/AIShortsStudio`
+  - Includes Dark/Light **YouTube Feed Simulator**, **10-Language Translation + `.srt` Captions**, **Facebook Reels Caption**, **A/B Pinned Comment**, **Peak IST Schedule Slots** (`5:30 AM IST` / `6:30 AM IST`), and a **Publish Review Gate** with synthetic-content disclosure reminder
+- **Growth Studio (Outlier Radar, Comments AI & Learning Loop)**
+  - Scan competitor channels for `2.5x+` breakout outlier topics, triage comments & approve drafted replies, and approve AI strategy lessons from live YouTube stats
+- **GitHub Releases Auto-Update (Built into Settings)**
+  - Set your `owner/repo` in **Settings -> App Auto-Update**; whenever you publish a new GitHub Release with an `.apk` asset and higher version tag, the app detects, downloads, and launches Android's installer automatically
+
+## Setup on Your Android Phone
+
+1. Install `app-debug.apk` on your Android phone (Android 8.0+ / API 26+).
+2. Open **Settings**:
+   - Paste your **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/) and tap **Save Key** / **Test Key**.
+   - *(Optional)* Configure **Cover PNG Brand Stamp**, **Channel Strategy**, **GitHub Repo (`owner/repo`)**, **YouTube Public API Key**, and Desktop OAuth `client_secrets.json`.
+
+## Pushing App Updates via GitHub Releases (GitHub Actions)
+
+1. Bump `versionCode` and `versionName` (e.g., `"1.0.1"`) in [android/app/build.gradle.kts](android/app/build.gradle.kts) and push to `main`.
+2. Either push a version tag (`git tag v1.0.1 && git push origin v1.0.1`) **or** open **Actions -> Build & Release Android APK -> Run workflow**, enter `v1.0.1`, and click **Run workflow**.
+3. GitHub Actions runs `testDebugUnitTest assembleDebug` in the cloud and publishes a **GitHub Release** with the `.apk` attached automatically.
+4. Any phone with your `owner/repo` saved in **Settings -> App Auto-Update** detects and downloads the APK automatically!
