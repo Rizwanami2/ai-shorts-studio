@@ -12,6 +12,13 @@ android/.idea/
 *.aab
 *.dex
 
+# Keystores & secrets
+*.jks
+*.keystore
+*.p12
+keystore.properties
+android/keystore.properties
+
 # OS
 .DS_Store
 Thumbs.db

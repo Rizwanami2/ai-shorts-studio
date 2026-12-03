@@ -27,7 +27,7 @@
 
 ## Pushing App Updates via GitHub Releases (GitHub Actions)
 
-1. Bump `versionCode` and `versionName` (e.g., `"1.0.1"`) in [android/app/build.gradle.kts](android/app/build.gradle.kts) and push to `main`.
-2. Either push a version tag (`git tag v1.0.1 && git push origin v1.0.1`) **or** open **Actions -> Build & Release Android APK -> Run workflow**, enter `v1.0.1`, and click **Run workflow**.
-3. GitHub Actions runs `testDebugUnitTest assembleDebug` in the cloud and publishes a **GitHub Release** with the `.apk` attached automatically.
-4. Any phone with your `owner/repo` saved in **Settings -> App Auto-Update** detects and downloads the APK automatically!
+1. Bump `versionCode` and `versionName` (e.g., `"1.2.0"`) in [android/app/build.gradle.kts](android/app/build.gradle.kts) and push to `main`.
+2. Either push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) **or** open **Actions -> Build & Release Android APK -> Run workflow**, enter `v1.2.0`, and click **Run workflow**.
+3. GitHub Actions signs the release APK using your permanent `ANDROID_KEYSTORE_*` GitHub Secrets, verifies unit tests, and attaches `.apk` + `.sha256`.
+4. The app verifies GitHub HTTPS host, `SHA-256` digest, package name, anti-downgrade `versionCode`, and matching signing certificate before installing updates.

@@ -75,6 +75,7 @@ fun AppNavigation() {
 
   var startupUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
   var startupApkFile by remember { mutableStateOf<File?>(null) }
+  var startupUpdateError by remember { mutableStateOf<String?>(null) }
   var showUpdateDialog by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
@@ -88,9 +89,12 @@ fun AppNavigation() {
               context = context,
               downloadUrl = info.apkDownloadUrl,
               fileName = info.apkName,
+              expectedSha256 = info.apkSha256,
               onProgress = {},
             ).onSuccess { apkFile ->
               startupApkFile = apkFile
+            }.onFailure { err ->
+              startupUpdateError = err.message
             }
           }
           showUpdateDialog = true
@@ -253,6 +257,14 @@ fun AppNavigation() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          startupUpdateError?.let { errMsg ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+              errMsg,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
         }
       },
       confirmButton = {
@@ -264,7 +276,10 @@ fun AppNavigation() {
                 GitHubUpdater.openInstallPermissionSettings(context)
                 currentTab = AppTab.SETTINGS
               } else {
-                GitHubUpdater.launchApkInstaller(context, readyFile)
+                GitHubUpdater.launchApkInstaller(context, readyFile).onFailure { err ->
+                  startupUpdateError = err.message
+                  currentTab = AppTab.SETTINGS
+                }
               }
             }
           ) {

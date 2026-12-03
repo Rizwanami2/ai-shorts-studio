@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (e.g. v1.0.1) to build and publish an APK Release'
+        description: 'Optional release tag (e.g. v1.2.0) to build and publish a signed APK Release'
         required: false
         default: ''
         type: string
@@ -38,22 +38,48 @@ jobs:
           mkdir -p "$SDK_DIR/licenses"
           yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
 
+      - name: Configure Permanent Release Signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$KS_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            {
+              echo "ANDROID_KEYSTORE_FILE=${RUNNER_TEMP}/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS"
+              echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+              echo "HAS_RELEASE_SIGNING=true"
+            } >> "$GITHUB_ENV"
+          else
+            echo "HAS_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit Tests & Build Debug APK
+      - name: Run Unit Tests & Build Signed APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+          if [[ "${HAS_RELEASE_SIGNING}" == "true" ]]; then
+            ./gradlew testDebugUnitTest assembleRelease --no-daemon
+            echo "BUILT_APK_PATH=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            ./gradlew testDebugUnitTest assembleDebug --no-daemon
+            echo "BUILT_APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ai-shorts-studio-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ai-shorts-studio-apk
+          path: ${{ env.BUILT_APK_PATH }}
 
-      - name: Publish GitHub Release
+      - name: Publish Signed GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,14 +91,15 @@ jobs:
           else
             TAG="${TAG_INPUT}"
           fi
-          APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
           APK_OUT="ai-shorts-studio-${TAG}.apk"
-          cp "$APK_SRC" "$APK_OUT"
+          cp "${BUILT_APK_PATH}" "$APK_OUT"
+          SHA_SUM=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "$SHA_SUM  $APK_OUT" > "${APK_OUT}.sha256"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_OUT" --clobber
+            gh release upload "$TAG" "$APK_OUT" "${APK_OUT}.sha256" --clobber
           else
-            gh release create "$TAG" "$APK_OUT" \
+            gh release create "$TAG" "$APK_OUT" "${APK_OUT}.sha256" \
               --target "$COMMIT_SHA" \
               --title "AI Shorts Studio $TAG" \
-              --notes "Automated GitHub Actions build for $TAG. Compatible with Settings -> App Auto-Update."
+              --notes "Signed build $TAG | APK SHA-256: \`$SHA_SUM\`"
           fi

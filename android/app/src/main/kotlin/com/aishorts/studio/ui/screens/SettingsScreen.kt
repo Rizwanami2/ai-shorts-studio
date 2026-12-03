@@ -143,13 +143,16 @@ fun SettingsScreen(
           context = context,
           downloadUrl = dlUrl,
           fileName = info.apkName,
+          expectedSha256 = info.apkSha256,
           onProgress = { pct -> downloadProgress = pct },
         ).onSuccess { file ->
           downloadedApk = file
           onUpdateStateChanged(info, file)
-          updateStatus = "Downloaded ${info.tagName}. Ready to install!"
+          updateStatus = "Verified (SHA-256 & signing cert) ${info.tagName}. Ready to install!"
           if (GitHubUpdater.canInstallPackages(context)) {
-            GitHubUpdater.launchApkInstaller(context, file)
+            GitHubUpdater.launchApkInstaller(context, file).onFailure { err ->
+              updateStatus = err.message ?: "Installer error."
+            }
           }
         }.onFailure { err ->
           updateStatus = "Download failed: ${err.message}"
@@ -516,7 +519,9 @@ fun SettingsScreen(
               if (!GitHubUpdater.canInstallPackages(context)) {
                 GitHubUpdater.openInstallPermissionSettings(context)
               } else {
-                GitHubUpdater.launchApkInstaller(context, readyFile)
+                GitHubUpdater.launchApkInstaller(context, readyFile).onFailure { err ->
+                  updateStatus = err.message ?: "Install failed."
+                }
               }
             },
             modifier = Modifier.fillMaxWidth(),

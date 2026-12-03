@@ -11,12 +11,31 @@ android {
     applicationId = "com.aishorts.studio"
     minSdk = 26
     targetSdk = 34
-    versionCode = 2
-    versionName = "1.1.0"
+    versionCode = 3
+    versionName = "1.2.0"
+  }
+
+  signingConfigs {
+    create("release") {
+      val ksPath = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+      if (ksPath != null) {
+        val ksFile = file(ksPath)
+        if (ksFile.exists()) {
+          storeFile = ksFile
+          storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+          keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+          keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
+      }
+    }
   }
 
   buildTypes {
     release {
+      val relConfig = signingConfigs.findByName("release")
+      if (relConfig?.storeFile != null) {
+        signingConfig = relConfig
+      }
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }

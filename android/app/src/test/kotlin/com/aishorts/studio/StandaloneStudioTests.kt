@@ -89,6 +89,31 @@ class StandaloneStudioTests {
     assertEquals(0, GitHubUpdater.compareVersions("v1.0.0", "1.0.0"))
     assertTrue(GitHubUpdater.compareVersions("1.0.0", "v1.0.1") < 0)
     assertTrue(GitHubUpdater.compareVersions("1.2.0", "1.2.0-beta") > 0)
+
+    assertTrue(
+      GitHubUpdater.isAllowedDownloadUrl(
+        "https://github.com/Rizwanami2/ai-shorts-studio/releases/download/v1.1.0/app.apk"
+      )
+    )
+    assertTrue(
+      GitHubUpdater.isAllowedDownloadUrl("https://objects.githubusercontent.com/some-release/app.apk")
+    )
+    assertFalse(GitHubUpdater.isAllowedDownloadUrl("http://github.com/evil/app.apk"))
+    assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil-github.com/app.apk"))
+
+    val sampleHash = "a".repeat(64)
+    assertEquals(sampleHash, GitHubUpdater.parseAssetDigest("sha256:$sampleHash"))
+    assertNull(GitHubUpdater.parseAssetDigest("sha256:not-a-valid-hex"))
+
+    val temp = java.io.File.createTempFile("apk-hash-test", ".bin")
+    try {
+      temp.writeText("ai-shorts-studio-safe-update-check")
+      val computed = GitHubUpdater.computeFileSha256(temp)
+      assertTrue(GitHubUpdater.verifySha256(temp, "sha256:$computed"))
+      assertFalse(GitHubUpdater.verifySha256(temp, sampleHash))
+    } finally {
+      temp.delete()
+    }
   }
 
   @Test
