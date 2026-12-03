@@ -30,9 +30,13 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class YouTubeClient(private val preferences: AppPreferences) {
@@ -121,6 +125,80 @@ class YouTubeClient(private val preferences: AppPreferences) {
       }
       return candidate.toInstant().toString()
     }
+
+    fun defaultScheduleDateAndTime(
+      nowInstant: Instant = Instant.now(),
+      zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Triple<Long, Int, Int> {
+      val future = nowInstant.plus(2, ChronoUnit.HOURS).atZone(zoneId)
+      val roundedMin = ((future.minute + 14) / 15) * 15
+      val normalized =
+        if (roundedMin >= 60) future.plusHours(1).withMinute(0)
+        else future.withMinute(roundedMin)
+      val utcMidnightMillis = normalized.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+      return Triple(utcMidnightMillis, normalized.hour, normalized.minute)
+    }
+
+    fun computeCustomPublishAtIso(
+      selectedDateUtcMillis: Long,
+      hour24: Int,
+      minute: Int,
+      zoneId: ZoneId = ZoneId.systemDefault(),
+      nowInstant: Instant = Instant.now(),
+    ): String {
+      val localDate = Instant.ofEpochMilli(selectedDateUtcMillis).atZone(ZoneOffset.UTC).toLocalDate()
+      val localTime = LocalTime.of(hour24.coerceIn(0, 23), minute.coerceIn(0, 59))
+      val targetInstant = ZonedDateTime.of(localDate, localTime, zoneId).toInstant()
+      require(targetInstant.isAfter(nowInstant.plus(5, ChronoUnit.MINUTES))) {
+        "Scheduled time must be at least 5 minutes in the future."
+      }
+      return targetInstant.toString()
+    }
+
+    fun computeStaggeredPublishAtIso(
+      baseUtcIso: String,
+      index: Int,
+      staggerHours: Int,
+    ): String {
+      val base = Instant.parse(baseUtcIso)
+      val offsetHours = index.toLong().coerceAtLeast(0L) * staggerHours.coerceAtLeast(0).toLong()
+      return base.plus(offsetHours, ChronoUnit.HOURS).toString()
+    }
+
+    fun formatLocalScheduleLabel(
+      utcIso: String?,
+      zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+      val clean = utcIso?.trim()?.takeIf { it.isNotEmpty() } ?: return "Pick Date & Time"
+      return try {
+        val zdt = Instant.parse(clean).atZone(zoneId)
+        DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US).format(zdt)
+      } catch (_: Exception) {
+        clean
+      }
+    }
+
+    fun resolvePublishAtIso(
+      privacyMode: String,
+      aspectRatio: String,
+      customScheduleIso: String?,
+      index: Int = 0,
+      staggerHours: Int = 0,
+      nowUtc: Instant = Instant.now(),
+    ): String? =
+      when (privacyMode) {
+        "scheduled" -> {
+          val base = computeNextPeakIstPublishAtIso(aspectRatio, nowUtc = nowUtc, dayOffset = 0)
+          computeStaggeredPublishAtIso(base, index = index, staggerHours = staggerHours)
+        }
+        "custom_schedule" -> {
+          val baseIso = requireNotNull(customScheduleIso?.takeIf { it.isNotBlank() }) {
+            "Pick a schedule date & time first."
+          }
+          computeStaggeredPublishAtIso(baseIso, index = index, staggerHours = staggerHours)
+        }
+        else -> null
+      }
 
     fun computeMedian(values: List<Long>): Long {
       if (values.isEmpty()) return 0L

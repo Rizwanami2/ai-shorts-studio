@@ -512,4 +512,41 @@ class StandaloneStudioTests {
     // 1080x1920 with 270-degree rotation tag -> widescreen
     assertEquals("16:9", com.aishorts.studio.util.VideoUtil.detectAspectRatioLabel(1080, 1920, 270))
   }
+
+  @Test
+  fun customScheduleAndStaggeredMultiVideoPublishingWorkCleanly() {
+    val now = Instant.parse("2026-12-03T12:00:00Z")
+    val istZone = java.time.ZoneId.of("Asia/Kolkata")
+    val dec5MidnightUtcMillis =
+      java.time.LocalDate.of(2026, 12, 5).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    // Dec 5, 8:30 PM IST (20:30 +05:30) == Dec 5, 15:00:00Z
+    val customIso =
+      YouTubeClient.computeCustomPublishAtIso(
+        selectedDateUtcMillis = dec5MidnightUtcMillis,
+        hour24 = 20,
+        minute = 30,
+        zoneId = istZone,
+        nowInstant = now,
+      )
+    assertEquals("2026-12-05T15:00:00Z", customIso)
+
+    // Multi-video staggered resolution: index 0 -> 15:00Z, index 1 (+24h) -> Dec 6 15:00Z
+    assertEquals(
+      "2026-12-05T15:00:00Z",
+      YouTubeClient.resolvePublishAtIso("custom_schedule", "9:16", customIso, index = 0, staggerHours = 24, nowUtc = now),
+    )
+    assertEquals(
+      "2026-12-06T15:00:00Z",
+      YouTubeClient.resolvePublishAtIso("custom_schedule", "9:16", customIso, index = 1, staggerHours = 24, nowUtc = now),
+    )
+    // Peak IST staggered +3h apart: index 0 -> 2026-12-04T00:00:00Z, index 1 -> +3h = 03:00Z
+    assertEquals(
+      "2026-12-04T03:00:00Z",
+      YouTubeClient.resolvePublishAtIso("scheduled", "9:16", null, index = 1, staggerHours = 3, nowUtc = now),
+    )
+    // Friendly label formatting
+    val label = YouTubeClient.formatLocalScheduleLabel(customIso, istZone)
+    assertTrue(label.contains("Dec 5") && label.contains("8:30"))
+  }
 }

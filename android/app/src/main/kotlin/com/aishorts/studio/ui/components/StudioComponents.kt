@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +16,33 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aishorts.studio.network.YouTubeClient
 import com.aishorts.studio.ui.theme.ObsidianBorder
 import com.aishorts.studio.ui.theme.SuccessContainer
 import com.aishorts.studio.ui.theme.SuccessGreen
@@ -254,5 +271,175 @@ fun ExpandableSectionCard(
         content()
       }
     }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PublishPrivacyAndScheduleSection(
+  privacyMode: String,
+  onPrivacyModeChange: (String) -> Unit,
+  customScheduleIso: String?,
+  onCustomScheduleIsoChange: (String) -> Unit,
+  showStaggerOption: Boolean = false,
+  staggerHours: Int = 24,
+  onStaggerHoursChange: (Int) -> Unit = {},
+) {
+  val (defaultDateMillis, defaultHour, defaultMin) =
+    remember { YouTubeClient.defaultScheduleDateAndTime() }
+  var selectedDateMillis by remember { mutableLongStateOf(defaultDateMillis) }
+  var selectedHour by remember { mutableIntStateOf(defaultHour) }
+  var selectedMin by remember { mutableIntStateOf(defaultMin) }
+  var showDatePicker by remember { mutableStateOf(false) }
+  var showTimePicker by remember { mutableStateOf(false) }
+  var scheduleWarning by remember { mutableStateOf("") }
+
+  fun updateSchedule(dateMillis: Long, hour: Int, min: Int) {
+    selectedDateMillis = dateMillis
+    selectedHour = hour
+    selectedMin = min
+    runCatching {
+      YouTubeClient.computeCustomPublishAtIso(dateMillis, hour, min)
+    }.onSuccess { iso ->
+      scheduleWarning = ""
+      onCustomScheduleIsoChange(iso)
+    }.onFailure { err ->
+      scheduleWarning = err.message ?: "Pick a future date & time."
+    }
+  }
+
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text("Visibility & Schedule", style = MaterialTheme.typography.labelMedium)
+    Row(
+      modifier = Modifier.horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      val options =
+        listOf(
+          "private" to "Private",
+          "unlisted" to "Unlisted",
+          "public" to "Public",
+          "scheduled" to "Peak IST",
+          "custom_schedule" to "Schedule",
+        )
+      options.forEach { (id, label) ->
+        FilterChip(
+          selected = privacyMode == id,
+          onClick = {
+            if (id == "custom_schedule" && customScheduleIso.isNullOrBlank()) {
+              updateSchedule(selectedDateMillis, selectedHour, selectedMin)
+            }
+            onPrivacyModeChange(id)
+          },
+          label = { Text(label) },
+        )
+      }
+    }
+
+    if (privacyMode == "custom_schedule") {
+      val label = YouTubeClient.formatLocalScheduleLabel(customScheduleIso)
+      StatusPill(text = "Scheduled: $label", positive = scheduleWarning.isEmpty() && !customScheduleIso.isNullOrBlank())
+      if (scheduleWarning.isNotEmpty()) {
+        Text(
+          scheduleWarning,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = { showDatePicker = true },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Pick Date")
+        }
+        OutlinedButton(
+          onClick = { showTimePicker = true },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Pick Time")
+        }
+      }
+    }
+
+    if (showStaggerOption && (privacyMode == "scheduled" || privacyMode == "custom_schedule")) {
+      Text("Multi-Video Spacing", style = MaterialTheme.typography.labelSmall)
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        listOf(
+          0 to "Same time",
+          3 to "+3h apart",
+          6 to "+6h apart",
+          24 to "+24h daily",
+        ).forEach { (hrs, label) ->
+          FilterChip(
+            selected = staggerHours == hrs,
+            onClick = { onStaggerHoursChange(hrs) },
+            label = { Text(label) },
+          )
+        }
+      }
+    }
+  }
+
+  if (showDatePicker) {
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateMillis)
+    DatePickerDialog(
+      onDismissRequest = { showDatePicker = false },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDatePicker = false
+            val picked = datePickerState.selectedDateMillis ?: selectedDateMillis
+            updateSchedule(picked, selectedHour, selectedMin)
+          },
+        ) {
+          Text("OK")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+      },
+    ) {
+      DatePicker(state = datePickerState)
+    }
+  }
+
+  if (showTimePicker) {
+    val timePickerState =
+      rememberTimePickerState(
+        initialHour = selectedHour,
+        initialMinute = selectedMin,
+        is24Hour = false,
+      )
+    AlertDialog(
+      onDismissRequest = { showTimePicker = false },
+      title = { Text("Pick Publish Time") },
+      text = {
+        TimePicker(state = timePickerState)
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showTimePicker = false
+            updateSchedule(selectedDateMillis, timePickerState.hour, timePickerState.minute)
+          },
+        ) {
+          Text("OK")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+      },
+    )
   }
 }

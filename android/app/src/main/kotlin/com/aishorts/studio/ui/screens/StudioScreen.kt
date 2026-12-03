@@ -85,6 +85,7 @@ import com.aishorts.studio.service.RenderRequest
 import com.aishorts.studio.service.RenderStateBus
 import com.aishorts.studio.service.VideoRenderEngine
 import com.aishorts.studio.service.VideoRenderService
+import com.aishorts.studio.ui.components.PublishPrivacyAndScheduleSection
 import com.aishorts.studio.ui.components.StatusPill
 import com.aishorts.studio.ui.components.StudioCard
 import com.aishorts.studio.util.MediaHelper
@@ -176,6 +177,7 @@ fun StudioScreen(
   var studioUploadDesc by remember { mutableStateOf("") }
   var studioUploadTagsText by remember { mutableStateOf("") }
   var studioUploadPrivacy by remember { mutableStateOf(autoUploadPrivacy) }
+  var studioCustomScheduleIso by remember { mutableStateOf<String?>(null) }
   var isUploadingFromStudio by remember { mutableStateOf(false) }
 
   var isWritingScript by remember { mutableStateOf(false) }
@@ -1073,15 +1075,12 @@ fun StudioScreen(
               label = { Text("Hashtags / Tags (comma separated)") },
               singleLine = true,
             )
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              listOf("private", "unlisted", "public", "scheduled").forEach { modeOpt ->
-                FilterChip(
-                  selected = studioUploadPrivacy == modeOpt,
-                  onClick = { studioUploadPrivacy = modeOpt },
-                  label = { Text(if (modeOpt == "scheduled") "Peak IST" else modeOpt) },
-                )
-              }
-            }
+            PublishPrivacyAndScheduleSection(
+              privacyMode = studioUploadPrivacy,
+              onPrivacyModeChange = { studioUploadPrivacy = it },
+              customScheduleIso = studioCustomScheduleIso,
+              onCustomScheduleIsoChange = { studioCustomScheduleIso = it },
+            )
             OutlinedButton(
               onClick = {
                 showStudioUploadDialog = false
@@ -1125,9 +1124,22 @@ fun StudioScreen(
                     .filter { it.isNotEmpty() }
                 val thumbFile = (current.cover_path ?: current.thumbnail_path)?.let(::File)
                 val scheduledIso =
-                  if (studioUploadPrivacy == "scheduled") {
-                    YouTubeClient.computeNextPeakIstPublishAtIso(current.aspect_ratio)
-                  } else null
+                  runCatching {
+                    YouTubeClient.resolvePublishAtIso(
+                      privacyMode = studioUploadPrivacy,
+                      aspectRatio = current.aspect_ratio,
+                      customScheduleIso = studioCustomScheduleIso,
+                    )
+                  }.onFailure { err ->
+                    isError = true
+                    statusText = err.message ?: "Invalid schedule time."
+                    isUploadingFromStudio = false
+                  }.getOrElse {
+                    if (studioUploadPrivacy == "custom_schedule" || studioUploadPrivacy == "scheduled") {
+                      return@launch
+                    }
+                    null
+                  }
                 youTubeClient.uploadShort(
                   videoFile = File(current.file_path),
                   title = studioUploadTitle,
@@ -1152,7 +1164,7 @@ fun StudioScreen(
                   statusText =
                     when {
                       scheduledIso != null ->
-                        "Scheduled for ${ChannelRecipes.recommendedIstSlot(current.aspect_ratio)}! ${res.shortsUrl}"
+                        "Scheduled for ${YouTubeClient.formatLocalScheduleLabel(scheduledIso)}! ${res.shortsUrl}"
                       res.thumbnailUploaded -> "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
                       else -> "Uploaded to YouTube! ${res.shortsUrl}"
                     }
