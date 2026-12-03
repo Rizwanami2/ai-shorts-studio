@@ -126,18 +126,45 @@ object VideoUtil {
     return lastPtsUs
   }
 
-  fun measureDurationSeconds(mp4File: File): Double {
+  data class VideoInspection(
+    val durationSeconds: Double,
+    val width: Int,
+    val height: Int,
+    val rotationDegrees: Int,
+    val aspectRatio: String,
+  )
+
+  fun detectAspectRatioLabel(width: Int, height: Int, rotationDeg: Int = 0): String {
+    if (width <= 0 || height <= 0) return "9:16"
+    val rotated = ((rotationDeg % 180) + 180) % 180 == 90
+    val displayW = if (rotated) height else width
+    val displayH = if (rotated) width else height
+    return if (displayW > displayH) "16:9" else "9:16"
+  }
+
+  fun inspectVideoMetadata(mp4File: File): VideoInspection {
     val retriever = MediaMetadataRetriever()
     return try {
       retriever.setDataSource(mp4File.absolutePath)
       val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-      round(ms / 10.0) / 100.0
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+      val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+      VideoInspection(
+        durationSeconds = round(ms / 10.0) / 100.0,
+        width = w,
+        height = h,
+        rotationDegrees = rot,
+        aspectRatio = detectAspectRatioLabel(w, h, rot),
+      )
     } catch (_: Exception) {
-      0.0
+      VideoInspection(0.0, 0, 0, 0, "9:16")
     } finally {
       retriever.release()
     }
   }
+
+  fun measureDurationSeconds(mp4File: File): Double = inspectVideoMetadata(mp4File).durationSeconds
 
   fun extractThumbnail(mp4File: File, outJpgFile: File): Boolean {
     val retriever = MediaMetadataRetriever()

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -179,4 +180,80 @@ object MediaHelper {
       Intent.createChooser(intent, subject).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
     context.startActivity(chooser)
   }
+
+  fun cleanFilenameAsTitle(filename: String?): String {
+    val base =
+      filename.orEmpty()
+        .substringAfterLast('/')
+        .substringBeforeLast('.')
+        .replace('_', ' ')
+        .replace('-', ' ')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    return if (base.isBlank()) "My YouTube Video" else base.take(70)
+  }
+
+  fun resolveDisplayName(context: Context, uri: Uri): String? =
+    try {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+      } ?: uri.lastPathSegment
+    } catch (_: Exception) {
+      uri.lastPathSegment
+    }
+
+  suspend fun copyVideoUriToFile(context: Context, uri: Uri, destFile: File): Result<File> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        destFile.parentFile?.mkdirs()
+        context.contentResolver.openInputStream(uri)?.use { input ->
+          destFile.outputStream().use { out ->
+            input.copyTo(out)
+          }
+        } ?: error("Could not open selected video.")
+        require(destFile.exists() && destFile.length() > 0L) { "Selected video file is empty." }
+        destFile
+      }
+    }
+
+  suspend fun saveImageUriToFile(
+    context: Context,
+    uri: Uri,
+    destFile: File,
+    maxDim: Int = 1280,
+  ): Result<File> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val rawBytes =
+          context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Unable to read selected thumbnail image.")
+        val bitmap =
+          BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            ?: error("Unsupported thumbnail image format.")
+        val scale = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height, 1f)
+        val resized =
+          if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+              bitmap,
+              (bitmap.width * scale).toInt().coerceAtLeast(1),
+              (bitmap.height * scale).toInt().coerceAtLeast(1),
+              true,
+            )
+          } else {
+            bitmap
+          }
+        destFile.parentFile?.mkdirs()
+        destFile.outputStream().use { out ->
+          val format =
+            if (destFile.name.endsWith(".png", ignoreCase = true)) Bitmap.CompressFormat.PNG
+            else Bitmap.CompressFormat.JPEG
+          val quality = if (format == Bitmap.CompressFormat.PNG) 100 else 92
+          resized.compress(format, quality, out)
+        }
+        if (resized !== bitmap) resized.recycle()
+        bitmap.recycle()
+        require(destFile.exists() && destFile.length() > 0L) { "Failed to save thumbnail file." }
+        destFile
+      }
+    }
 }

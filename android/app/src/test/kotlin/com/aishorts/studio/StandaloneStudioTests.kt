@@ -494,4 +494,22 @@ class StandaloneStudioTests {
     // Auth error still stops immediately
     assertFalse(GeminiRestClient.shouldSwitchModel(401, "Invalid API key"))
   }
+
+  @Test
+  fun manualUploadHelpersCleanFilenameAndDetectRotatedAspectRatio() {
+    assertEquals(
+      "my secret vlog part 2",
+      com.aishorts.studio.util.MediaHelper.cleanFilenameAsTitle("/storage/emulated/0/DCIM/my_secret-vlog_part_2.mp4"),
+    )
+    assertEquals("My YouTube Video", com.aishorts.studio.util.MediaHelper.cleanFilenameAsTitle("   "))
+
+    // 1080x1920 unrotated -> vertical Short
+    assertEquals("9:16", com.aishorts.studio.util.VideoUtil.detectAspectRatioLabel(1080, 1920, 0))
+    // 1920x1080 unrotated -> widescreen
+    assertEquals("16:9", com.aishorts.studio.util.VideoUtil.detectAspectRatioLabel(1920, 1080, 0))
+    // Phone camera recorded 1920x1080 with 90-degree rotation tag -> vertical Short
+    assertEquals("9:16", com.aishorts.studio.util.VideoUtil.detectAspectRatioLabel(1920, 1080, 90))
+    // 1080x1920 with 270-degree rotation tag -> widescreen
+    assertEquals("16:9", com.aishorts.studio.util.VideoUtil.detectAspectRatioLabel(1080, 1920, 270))
+  }
 }

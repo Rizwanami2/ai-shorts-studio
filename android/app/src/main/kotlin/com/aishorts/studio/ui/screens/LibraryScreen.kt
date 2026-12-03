@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -128,7 +129,74 @@ fun LibraryScreen(
   var translationPack by remember { mutableStateOf<TranslationPack?>(null) }
   var isTranslating by remember { mutableStateOf(false) }
 
+  // Own device video + thumbnail direct YouTube upload state
+  var showCustomUploadDialog by remember { mutableStateOf(false) }
+  var customDraftId by remember { mutableStateOf("") }
+  var customVideoPath by remember { mutableStateOf<String?>(null) }
+  var customThumbPath by remember { mutableStateOf<String?>(null) }
+  var customDefaultFramePath by remember { mutableStateOf<String?>(null) }
+  var customVideoName by remember { mutableStateOf("") }
+  var customDurationSec by remember { mutableStateOf(0.0) }
+  var customAspectRatio by remember { mutableStateOf("9:16") }
+  var customTitle by remember { mutableStateOf("") }
+  var customDescription by remember { mutableStateOf("") }
+  var customTagsText by remember { mutableStateOf("Shorts") }
+  var customPrivacy by remember { mutableStateOf("private") }
+  var customDialogBusy by remember { mutableStateOf(false) }
+  var customDialogStatus by remember { mutableStateOf("") }
+
   var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+  val pickOwnVideoLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      scope.launch {
+        customDialogBusy = true
+        customDialogStatus = "Importing video from device..."
+        runCatching {
+          val draftId = customDraftId.ifBlank { "upload_${UUID.randomUUID().toString().take(8)}" }
+          customDraftId = draftId
+          val destVideo = store.videoFile(draftId)
+          MediaHelper.copyVideoUriToFile(context, uri, destVideo).getOrThrow()
+          val inspection = withContext(Dispatchers.IO) { VideoUtil.inspectVideoMetadata(destVideo) }
+          val frameFile = store.thumbFile(draftId)
+          withContext(Dispatchers.IO) { VideoUtil.extractThumbnail(destVideo, frameFile) }
+          val displayName = MediaHelper.resolveDisplayName(context, uri)
+          customVideoPath = destVideo.absolutePath
+          customVideoName = displayName ?: destVideo.name
+          customDurationSec = inspection.durationSeconds
+          customAspectRatio = inspection.aspectRatio
+          customDefaultFramePath = if (frameFile.exists()) frameFile.absolutePath else null
+          if (customTitle.isBlank()) {
+            customTitle = MediaHelper.cleanFilenameAsTitle(displayName)
+          }
+          customDialogStatus = "Ready: ${inspection.durationSeconds}s • ${inspection.aspectRatio}"
+        }.onFailure { err ->
+          customDialogStatus = "Video import failed: ${err.message}"
+        }
+        customDialogBusy = false
+      }
+    }
+
+  val pickOwnThumbLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      scope.launch {
+        customDialogBusy = true
+        customDialogStatus = "Importing custom thumbnail..."
+        runCatching {
+          val draftId = customDraftId.ifBlank { "upload_${UUID.randomUUID().toString().take(8)}" }
+          customDraftId = draftId
+          val destThumb = File(store.coverFile(draftId).parentFile ?: context.filesDir, "${draftId}_cover.jpg")
+          MediaHelper.saveImageUriToFile(context, uri, destThumb).getOrThrow()
+          customThumbPath = destThumb.absolutePath
+          customDialogStatus = "Custom thumbnail attached!"
+        }.onFailure { err ->
+          customDialogStatus = "Thumbnail import failed: ${err.message}"
+        }
+        customDialogBusy = false
+      }
+    }
 
   val refreshLibrary: () -> Unit = {
     val list = store.listVideos()
@@ -219,8 +287,36 @@ fun LibraryScreen(
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Text("Library (${videos.size})", style = MaterialTheme.typography.titleLarge)
-      IconButton(onClick = { refreshLibrary() }, enabled = !isBusy) {
-        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            customDraftId = "upload_${UUID.randomUUID().toString().take(8)}"
+            customVideoPath = null
+            customThumbPath = null
+            customDefaultFramePath = null
+            customVideoName = ""
+            customDurationSec = 0.0
+            customAspectRatio = "9:16"
+            customTitle = ""
+            customDescription = ""
+            customTagsText = "Shorts"
+            customPrivacy = "private"
+            customDialogStatus = ""
+            showCustomUploadDialog = true
+          },
+          enabled = !isBusy,
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Upload Video")
+        }
+        IconButton(onClick = { refreshLibrary() }, enabled = !isBusy) {
+          Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+        }
       }
     }
 
@@ -389,7 +485,7 @@ fun LibraryScreen(
           Column {
             Text("No videos yet", style = MaterialTheme.typography.titleMedium)
             Text(
-              "Create your first 9:16 Short or 16:9 video in Studio.",
+              "Create in Studio or tap 'Upload Video' above to pick any video + thumbnail from your phone and upload directly to YouTube.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -913,6 +1009,300 @@ fun LibraryScreen(
       },
       confirmButton = {
         TextButton(onClick = { showTranslateDialog = false }) { Text("Done") }
+      },
+    )
+  }
+
+  if (showCustomUploadDialog) {
+    val activeThumbPreview = customThumbPath ?: customDefaultFramePath
+    val customThumbBitmap =
+      remember(activeThumbPreview, customDialogStatus) {
+        activeThumbPreview?.let { p -> BitmapFactory.decodeFile(p)?.asImageBitmap() }
+      }
+    val customTagsList =
+      customTagsText.split(",").map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }
+    val ytAuthorized = youTubeClient.getStatus().isAuthorized
+
+    fun buildImportedVideoItem(): VideoItem {
+      val draftId = customDraftId.ifBlank { "upload_${UUID.randomUUID().toString().take(8)}" }
+      val vFile = File(requireNotNull(customVideoPath) { "Select a video first." })
+      val effectiveTitle = customTitle.trim().ifBlank { MediaHelper.cleanFilenameAsTitle(customVideoName) }
+      val cleanTags = customTagsList.ifEmpty { if (customAspectRatio != "16:9") listOf("Shorts") else emptyList() }
+      return VideoItem(
+        id = draftId,
+        title = effectiveTitle,
+        description = customDescription.trim(),
+        hashtags = cleanTags,
+        topic = effectiveTitle,
+        mode = "manual_import",
+        duration_seconds = customDurationSec.coerceAtLeast(1.0),
+        resolution = if (customAspectRatio == "16:9") "1080p" else "720p",
+        aspect_ratio = customAspectRatio,
+        template_used = "device_upload",
+        voice_used = "original",
+        language = "en",
+        created_at = Instant.now().toString(),
+        file_path = vFile.absolutePath,
+        thumbnail_path = customDefaultFramePath,
+        cover_path = customThumbPath,
+        recommended_ist_slot = ChannelRecipes.recommendedIstSlot(customAspectRatio),
+        file_size_bytes = vFile.length(),
+      )
+    }
+
+    AlertDialog(
+      onDismissRequest = { if (!customDialogBusy) showCustomUploadDialog = false },
+      title = { Text("Upload Own Video to YouTube") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (customDialogBusy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+          }
+          if (customDialogStatus.isNotBlank()) {
+            Text(
+              customDialogStatus,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.secondary,
+            )
+          }
+
+          OutlinedButton(
+            onClick = { pickOwnVideoLauncher.launch("video/*") },
+            enabled = !customDialogBusy,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              if (customVideoPath == null) "1. Select Video from Phone"
+              else "Change Video (${customDurationSec}s • $customAspectRatio)",
+            )
+          }
+
+          if (customThumbBitmap != null) {
+            Image(
+              bitmap = customThumbBitmap,
+              contentDescription = "Thumbnail preview",
+              contentScale = ContentScale.Crop,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .height(120.dp)
+                  .clip(RoundedCornerShape(10.dp)),
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            OutlinedButton(
+              onClick = { pickOwnThumbLauncher.launch("image/*") },
+              enabled = !customDialogBusy,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(if (customThumbPath == null) "2. Pick Thumb" else "Change Thumb")
+            }
+            OutlinedButton(
+              onClick = {
+                scope.launch {
+                  val gemKey = preferences.getGeminiApiKey()
+                  if (gemKey.isBlank()) {
+                    customDialogStatus = "Set your Gemini API key in Settings for AI thumbnails."
+                    return@launch
+                  }
+                  customDialogBusy = true
+                  customDialogStatus = "Generating AI thumbnail..."
+                  runCatching {
+                    val draftId = customDraftId.ifBlank { "upload_${UUID.randomUUID().toString().take(8)}" }
+                    customDraftId = draftId
+                    val promptHint =
+                      customTitle.ifBlank { MediaHelper.cleanFilenameAsTitle(customVideoName) }
+                    val (bytes, _) =
+                      gemini.generateKeyframeImage(
+                        apiKey = gemKey,
+                        prompt = "Dramatic YouTube thumbnail artwork for: $promptHint",
+                        aspectRatio = customAspectRatio,
+                      )
+                    val outCover = File(store.coverFile(draftId).parentFile ?: context.filesDir, "${draftId}_cover.jpg")
+                    withContext(Dispatchers.IO) { outCover.writeBytes(bytes) }
+                    customThumbPath = outCover.absolutePath
+                  }.onSuccess {
+                    customDialogStatus = "AI thumbnail generated!"
+                  }.onFailure { err ->
+                    customDialogStatus = "AI thumbnail failed: ${err.message}"
+                  }
+                  customDialogBusy = false
+                }
+              },
+              enabled = !customDialogBusy && customVideoPath != null,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("AI Thumb")
+            }
+          }
+
+          OutlinedTextField(
+            value = customTitle,
+            onValueChange = { customTitle = it },
+            label = { Text("YouTube Title") },
+            placeholder = { Text("Enter catchy video title or short hint") },
+            singleLine = true,
+          )
+          OutlinedTextField(
+            value = customDescription,
+            onValueChange = { customDescription = it },
+            label = { Text("Description") },
+            placeholder = { Text("Write description or use AI Auto-Fill below") },
+            minLines = 2,
+          )
+          OutlinedTextField(
+            value = customTagsText,
+            onValueChange = { customTagsText = it },
+            label = { Text("Hashtags / Tags (comma separated)") },
+            singleLine = true,
+          )
+
+          OutlinedButton(
+            onClick = {
+              scope.launch {
+                customDialogBusy = true
+                customDialogStatus = "Generating SEO Title, Description & Tags..."
+                runCatching {
+                  val hint = customTitle.ifBlank { MediaHelper.cleanFilenameAsTitle(customVideoName) }
+                  aiText.generateMetadataForUploadedVideo(
+                    topicOrHint = hint,
+                    aspectRatio = customAspectRatio,
+                    durationSeconds = customDurationSec.coerceAtLeast(15.0),
+                  )
+                }.onSuccess { (aiTitle, aiDesc, aiTags) ->
+                  customTitle = aiTitle
+                  customDescription = aiDesc
+                  customTagsText = aiTags.joinToString(", ")
+                  customDialogStatus = "AI metadata filled!"
+                }.onFailure { err ->
+                  customDialogStatus = "AI Auto-Fill error: ${err.message}"
+                }
+                customDialogBusy = false
+              }
+            },
+            enabled = !customDialogBusy && (customTitle.isNotBlank() || customVideoPath != null),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("AI Auto-Fill Title, Desc & Tags")
+          }
+
+          Text("Privacy", style = MaterialTheme.typography.labelMedium)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            listOf("private", "unlisted", "public", "scheduled").forEach { modeOpt ->
+              FilterChip(
+                selected = customPrivacy == modeOpt,
+                onClick = { customPrivacy = modeOpt },
+                label = { Text(if (modeOpt == "scheduled") "Peak IST" else modeOpt) },
+              )
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = {
+                val savedItem = store.upsertVideo(buildImportedVideoItem())
+                selectedVideo = savedItem
+                refreshLibrary()
+                showCustomUploadDialog = false
+                isError = false
+                statusText = "Saved '${savedItem.title}' to Library!"
+              },
+              enabled = !customDialogBusy && customVideoPath != null && customTitle.isNotBlank(),
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("Save Only")
+            }
+            TextButton(
+              onClick = { showCustomUploadDialog = false },
+              enabled = !customDialogBusy,
+            ) {
+              Text("Cancel")
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val item = store.upsertVideo(buildImportedVideoItem())
+            selectedVideo = item
+            refreshLibrary()
+            if (!ytAuthorized) {
+              showCustomUploadDialog = false
+              isError = true
+              statusText = "Saved to Library. Connect YouTube in Settings to upload directly."
+              return@Button
+            }
+            showCustomUploadDialog = false
+            scope.launch {
+              isBusy = true
+              isError = false
+              statusText = "Uploading '${item.title}' & thumbnail to YouTube..."
+              val thumbUploadFile = (item.cover_path ?: item.thumbnail_path)?.let(::File)
+              val scheduledIso =
+                if (customPrivacy == "scheduled") {
+                  YouTubeClient.computeNextPeakIstPublishAtIso(item.aspect_ratio)
+                } else null
+              val result =
+                youTubeClient.uploadShort(
+                  videoFile = File(item.file_path),
+                  title = item.title,
+                  description = item.description,
+                  tags = item.hashtags,
+                  privacyStatus = if (scheduledIso != null) "private" else customPrivacy,
+                  isShort = item.aspect_ratio != "16:9" && item.duration_seconds <= 180.0,
+                  thumbnailFile = thumbUploadFile,
+                  publishAtIso = scheduledIso,
+                )
+              result.onSuccess { res ->
+                val updated =
+                  store.upsertVideo(
+                    item.copy(
+                      youtube_video_id = res.videoId,
+                      youtube_url = res.shortsUrl,
+                    )
+                  )
+                selectedVideo = updated
+                refreshLibrary()
+                statusText =
+                  when {
+                    scheduledIso != null -> "Scheduled for ${item.recommended_ist_slot}! ${res.shortsUrl}"
+                    res.thumbnailUploaded -> "Uploaded to YouTube with thumbnail! ${res.shortsUrl}"
+                    else -> "Uploaded to YouTube! ${res.shortsUrl}"
+                  }
+              }.onFailure { err ->
+                isError = true
+                statusText = "Upload error: ${err.message}"
+              }
+              isBusy = false
+            }
+          },
+          enabled = !customDialogBusy && customVideoPath != null && customTitle.isNotBlank(),
+        ) {
+          Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(if (ytAuthorized) "Upload to YouTube" else "Save & Connect YT")
+        }
       },
     )
   }

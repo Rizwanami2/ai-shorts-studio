@@ -43,6 +43,8 @@ class LocalShortsStore(context: Context) {
       writeAllUnlocked(remaining)
       videoFile(videoId).delete()
       thumbFile(videoId).delete()
+      coverFile(videoId).delete()
+      File(thumbsDir, "${videoId}_cover.jpg").delete()
       remaining.size != existing.size
     }
 

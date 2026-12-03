@@ -540,6 +540,44 @@ class AiTextClient(
     return newTitle to newTags
   }
 
+  suspend fun generateMetadataForUploadedVideo(
+    topicOrHint: String,
+    aspectRatio: String,
+    durationSeconds: Double,
+  ): Triple<String, String, List<String>> {
+    val cleanHint = topicOrHint.trim().ifBlank { "engaging video" }
+    val isShortForm = aspectRatio != "16:9" && durationSeconds in 0.1..180.0
+    val formatLabel = if (isShortForm) "YouTube Short (9:16)" else "YouTube video ($aspectRatio)"
+    val prompt =
+      """
+      Write viral YouTube metadata for this uploaded $formatLabel (~${durationSeconds.toInt().coerceAtLeast(1)}s).
+      Video hint / topic: "$cleanHint"
+      Rules:
+      - title: catchy, high-CTR under 68 chars${if (isShortForm) " (include #Shorts if room)" else ""}.
+      - description: 2 punchy, engaging sentences with a viewer CTA.
+      - hashtags: 6 to 8 relevant tags without #${if (isShortForm) " (must include Shorts)" else ""}.
+      Return ONLY valid JSON:
+      {
+        "title": "...",
+        "description": "...",
+        "hashtags": ["Shorts", "tag2", "tag3"]
+      }
+      """.trimIndent()
+
+    val root = JsonParser.parseString(requestJson(prompt)).asJsonObject
+    val title = root.get("title")?.asString?.trim().orEmpty().ifBlank { cleanHint.take(70) }
+    val desc = root.get("description")?.asString?.trim().orEmpty()
+    val tags =
+      if (root.has("hashtags") && root.get("hashtags").isJsonArray) {
+        root.getAsJsonArray("hashtags").mapNotNull { el ->
+          el?.takeIf { !it.isJsonNull }?.asString?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+        }
+      } else {
+        if (isShortForm) listOf("Shorts") else emptyList()
+      }
+    return Triple(title, desc, tags)
+  }
+
   suspend fun analyzeOutlierAngle(item: OutlierVideoItem): String {
     val niche = preferences.getChannelNiche().ifBlank { "general YouTube Shorts" }
     val prompt =
