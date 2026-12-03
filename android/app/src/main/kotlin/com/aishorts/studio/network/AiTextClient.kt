@@ -104,6 +104,184 @@ class AiTextClient(
     )
   }
 
+  /**
+   * Generates a coherent multi-chapter ScriptPlan (up to 40 chapters / 10 minutes) in batches
+   * of up to 10 chapters per LLM call so long scripts never exceed JSON output token limits.
+   */
+  suspend fun generateLongFormPlan(
+    topic: String,
+    language: String,
+    style: String,
+    chapterDurations: List<Int>,
+    aspectRatio: String = "16:9",
+    recipe: RecipePreset? = null,
+    theme: VisualThemePreset? = null,
+    ingestedSource: IngestedSource? = null,
+    onProgress: (String) -> Unit = {},
+  ): ScriptPlan {
+    val totalChapters = chapterDurations.size.coerceAtLeast(1)
+    if (totalChapters <= 10) {
+      val totalSec = chapterDurations.sum()
+      onProgress("Writing ${totalChapters}-chapter script (${totalSec}s)...")
+      return generateScriptPlan(
+        topic = "$topic (create a cohesive $totalChapters-part ${totalSec}-second narrative without #Shorts filler if widescreen)",
+        language = language,
+        style = style,
+        sceneCount = totalChapters,
+        aspectRatio = aspectRatio,
+        recipe = recipe,
+        theme = theme,
+        ingestedSource = ingestedSource,
+      )
+    }
+
+    val strategyContext = buildStrategyContext()
+    val sourceBlock =
+      ingestedSource?.let {
+        "Ground facts in this source (${it.title} - ${it.url}):\n${it.excerpt.take(3200)}"
+      }.orEmpty()
+    val recipeLine =
+      recipe?.takeIf { it.id != "custom" }?.let {
+        "Channel Recipe (${it.name}): ${it.promptInstruction}"
+      }.orEmpty()
+    val themeLine = theme?.let { "Visual Theme (${it.label}): ${it.paletteDesc}" }.orEmpty()
+    val totalMinutes = String.format("%.1f", chapterDurations.sum() / 60.0)
+    val formatLabel =
+      if (aspectRatio == "16:9") "widescreen 16:9 long-form YouTube video" else "vertical 9:16 series video"
+
+    val batchSize = 10
+    val allScenes = mutableListOf<ScenePlan>()
+    var basePlan: ScriptPlan? = null
+    var offset = 0
+
+    while (offset < totalChapters) {
+      val count = minOf(batchSize, totalChapters - offset)
+      val startNum = offset + 1
+      val endNum = offset + count
+      val batchDurLines =
+        (0 until count).joinToString(", ") { i -> "Ch${startNum + i}=${chapterDurations[offset + i]}s" }
+      onProgress("Writing script chapters $startNum–$endNum of $totalChapters...")
+
+      if (offset == 0) {
+        val firstPrompt =
+          """
+          Create Part 1 (chapters $startNum to $endNum out of $totalChapters total chapters, ~$totalMinutes min overall) of a cohesive $formatLabel about: $topic
+          Chapter durations: $batchDurLines
+          Language: $language
+          Tone/Style: $style
+          $recipeLine
+          $themeLine
+          $strategyContext
+          $sourceBlock
+
+          Return ONLY valid JSON matching:
+          {
+            "hook": "compelling 1-sentence opening hook for the whole video",
+            "title": "catchy YouTube title under 70 chars",
+            "description": "2-sentence description with context and CTA",
+            "hashtags": ["Documentary", "Story", "tag3", "tag4"],
+            "video_prompt": "vivid $aspectRatio overall visual art direction with zero watermarks",
+            "facebook_caption": "engaging caption ending with a question",
+            "pinned_comment": "A/B choice pinned comment to spark replies",
+            "scenes": [
+              {
+                "narration": "clear 2-3 sentence spoken voiceover (~35 words) timed to chapter duration",
+                "visual_prompt": "vivid $aspectRatio cinematic scene description continuous with previous chapter",
+                "caption_text": "max 5 words chapter beat caption"
+              }
+            ]
+          }
+          Produce EXACTLY $count objects inside "scenes".
+          """.trimIndent()
+        val raw = requestJson(firstPrompt)
+        val parsed = gson.fromJson(raw, ScriptPlan::class.java)
+        require(parsed.scenes.isNotEmpty() || parsed.title.isNotBlank()) {
+          "AI returned an incomplete long-form script."
+        }
+        basePlan = parsed
+        val batchScenes = normalizeBatchScenes(parsed.scenes, count, startNum, topic)
+        allScenes.addAll(batchScenes)
+      } else {
+        val prevTail =
+          allScenes.takeLast(3).mapIndexed { idx, s ->
+            "Ch${startNum - minOf(3, allScenes.size) + idx}: ${s.narration}"
+          }.joinToString("\n")
+        val nextPrompt =
+          """
+          Continue the $formatLabel titled "${basePlan?.title.orEmpty().ifBlank { topic }}" about: $topic
+          Write Part ${(offset / batchSize) + 1}: chapters $startNum to $endNum out of $totalChapters total chapters.
+          ${if (endNum == totalChapters) "Include a strong wrap-up and call-to-action in chapter $endNum." else "Maintain smooth narrative momentum toward upcoming chapters."}
+          Chapter durations: $batchDurLines
+          Language: $language
+          Tone/Style: $style
+          $themeLine
+
+          Recent narrative context:
+          $prevTail
+
+          Return ONLY valid JSON:
+          {
+            "scenes": [
+              {
+                "narration": "clear 2-3 sentence spoken voiceover (~35 words) continuing seamlessly",
+                "visual_prompt": "vivid $aspectRatio cinematic visual description matching earlier style",
+                "caption_text": "max 5 words chapter beat caption"
+              }
+            ]
+          }
+          Produce EXACTLY $count objects inside "scenes".
+          """.trimIndent()
+        val raw = requestJson(nextPrompt)
+        val parsed = gson.fromJson(raw, ScriptPlan::class.java)
+        val batchScenes = normalizeBatchScenes(parsed.scenes, count, startNum, topic)
+        allScenes.addAll(batchScenes)
+      }
+      offset += count
+    }
+
+    val plan =
+      basePlan ?: ScriptPlan(
+        hook = topic,
+        title = topic.take(65),
+        description = "Explore the story of $topic.",
+        video_prompt = "Create an engaging $aspectRatio video about $topic.",
+      )
+    return plan.copy(
+      recommended_ist_slot =
+        plan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) },
+      pinned_comment =
+        plan.pinned_comment.ifBlank {
+          "Which chapter of $topic surprised you most? Reply below!"
+        },
+      facebook_caption =
+        plan.facebook_caption.ifBlank {
+          "${plan.title.trim()} — Which part stood out most?"
+        },
+      scenes = allScenes,
+    )
+  }
+
+  private fun normalizeBatchScenes(
+    scenes: List<ScenePlan>,
+    expectedCount: Int,
+    startChapterNum: Int,
+    topic: String,
+  ): List<ScenePlan> {
+    if (scenes.size >= expectedCount) return scenes.take(expectedCount)
+    val padded = scenes.toMutableList()
+    while (padded.size < expectedCount) {
+      val chNum = startChapterNum + padded.size
+      padded.add(
+        ScenePlan(
+          narration = "Chapter $chNum explores a deeper perspective on $topic with crisp visual storytelling.",
+          visual_prompt = "Cinematic atmospheric shot continuing chapter $chNum on $topic, rich lighting, zero text watermarks",
+          caption_text = "Chapter $chNum",
+        ),
+      )
+    }
+    return padded
+  }
+
   suspend fun regenerateSingleScene(
     topic: String,
     language: String,

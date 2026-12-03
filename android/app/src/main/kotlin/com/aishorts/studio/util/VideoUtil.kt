@@ -14,52 +14,70 @@ import kotlin.math.round
 
 object VideoUtil {
 
-  fun concatMp4Files(firstFile: File, secondFile: File, outFile: File): Double {
+  fun concatMp4Files(firstFile: File, secondFile: File, outFile: File): Double =
+    concatMp4Files(listOf(firstFile, secondFile), outFile)
+
+  fun concatMp4Files(inputs: List<File>, outFile: File): Double {
+    require(inputs.isNotEmpty()) { "At least one MP4 file is required for concatenation." }
     outFile.parentFile?.mkdirs()
-    val ex1 = MediaExtractor().apply { setDataSource(firstFile.absolutePath) }
-    val ex2 = MediaExtractor().apply { setDataSource(secondFile.absolutePath) }
+    if (inputs.size == 1) {
+      inputs.first().copyTo(outFile, overwrite = true)
+      return measureDurationSeconds(outFile)
+    }
+
     val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     var started = false
-    try {
-      val v1 = findTrack(ex1, "video/")
-      val a1 = findTrack(ex1, "audio/")
-      val v2 = findTrack(ex2, "video/")
-      val a2 = findTrack(ex2, "audio/")
+    val sharedBuffer = ByteBuffer.allocate(1024 * 1024)
+    val info = MediaCodec.BufferInfo()
 
-      val outV = if (v1 >= 0) muxer.addTrack(ex1.getTrackFormat(v1)) else -1
-      val outA = if (a1 >= 0) muxer.addTrack(ex1.getTrackFormat(a1)) else -1
+    try {
+      val firstEx = MediaExtractor()
+      val outV: Int
+      val outA: Int
+      try {
+        firstEx.setDataSource(inputs.first().absolutePath)
+        val v1 = findTrack(firstEx, "video/")
+        val a1 = findTrack(firstEx, "audio/")
+        outV = if (v1 >= 0) muxer.addTrack(firstEx.getTrackFormat(v1)) else -1
+        outA = if (a1 >= 0) muxer.addTrack(firstEx.getTrackFormat(a1)) else -1
+      } finally {
+        firstEx.release()
+      }
+
       muxer.start()
       started = true
 
       var offsetUs = 0L
-      if (v1 >= 0 && outV >= 0) {
-        ex1.selectTrack(v1)
-        offsetUs = max(offsetUs, copyTrackSamples(ex1, muxer, outV, 0L))
-        ex1.unselectTrack(v1)
-      }
-      if (a1 >= 0 && outA >= 0) {
-        ex1.selectTrack(a1)
-        offsetUs = max(offsetUs, copyTrackSamples(ex1, muxer, outA, 0L))
-        ex1.unselectTrack(a1)
-      }
+      for (file in inputs) {
+        val extractor = MediaExtractor()
+        try {
+          extractor.setDataSource(file.absolutePath)
+          val vTrack = findTrack(extractor, "video/")
+          val aTrack = findTrack(extractor, "audio/")
+          var chapterMaxEndUs = offsetUs
 
-      if (v2 >= 0 && outV >= 0) {
-        ex2.selectTrack(v2)
-        copyTrackSamples(ex2, muxer, outV, offsetUs)
-        ex2.unselectTrack(v2)
+          if (vTrack >= 0 && outV >= 0) {
+            extractor.selectTrack(vTrack)
+            chapterMaxEndUs =
+              max(chapterMaxEndUs, copyTrackSamples(extractor, muxer, outV, offsetUs, sharedBuffer, info))
+            extractor.unselectTrack(vTrack)
+          }
+          if (aTrack >= 0 && outA >= 0) {
+            extractor.selectTrack(aTrack)
+            chapterMaxEndUs =
+              max(chapterMaxEndUs, copyTrackSamples(extractor, muxer, outA, offsetUs, sharedBuffer, info))
+            extractor.unselectTrack(aTrack)
+          }
+          offsetUs = chapterMaxEndUs + 33_333L
+        } finally {
+          extractor.release()
+        }
       }
-      if (a2 >= 0 && outA >= 0) {
-        ex2.selectTrack(a2)
-        copyTrackSamples(ex2, muxer, outA, offsetUs)
-        ex2.unselectTrack(a2)
-      }
-      return measureDurationSeconds(outFile)
     } finally {
-      if (started) muxer.stop()
-      muxer.release()
-      ex1.release()
-      ex2.release()
+      if (started) runCatching { muxer.stop() }
+      runCatching { muxer.release() }
     }
+    return measureDurationSeconds(outFile)
   }
 
   private fun findTrack(extractor: MediaExtractor, mimePrefix: String): Int {
@@ -75,11 +93,12 @@ object VideoUtil {
     muxer: MediaMuxer,
     outTrack: Int,
     ptsOffsetUs: Long,
+    buffer: ByteBuffer,
+    info: MediaCodec.BufferInfo,
   ): Long {
-    val buffer = ByteBuffer.allocate(512 * 1024)
-    val info = MediaCodec.BufferInfo()
     var lastPtsUs = ptsOffsetUs
     while (true) {
+      buffer.clear()
       val size = extractor.readSampleData(buffer, 0)
       if (size < 0) break
       info.offset = 0
@@ -91,7 +110,7 @@ object VideoUtil {
       muxer.writeSampleData(outTrack, buffer, info)
       extractor.advance()
     }
-    return lastPtsUs + 33_333L
+    return lastPtsUs
   }
 
   fun measureDurationSeconds(mp4File: File): Double {

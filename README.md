@@ -3,7 +3,8 @@
 100% standalone, 100% online Android application (**zero backend server required**). Built with an Obsidian Dark & Antique Gold Material 3 interface (`Theme.kt`), all heavy AI video and audio generation runs directly in Google's cloud so your phone stays fast and cool:
 
 - **Studio (100% Cloud Video & Script Engine)**
-  - **Formats**: `9:16` Vertical Shorts/Reels (up to 15s initial, extendable up to 30s) AND `16:9` Widescreen Videos
+  - **Formats & Durations (Up to 10 Min / `600s`)**: `9:16` Vertical Shorts/Reels AND `16:9` Widescreen Videos with duration presets (`5s`, `10s`, `15s`, `1m`, `3m`, `5m`, `10m`) plus custom `1–10 min` slider
+  - **Chaptered Long-Form Cloud Engine**: durations above `15s` automatically batch multi-chapter scripts (up to 40 coherent chapters via `AiTextClient.generateLongFormPlan`), render each `3–15s` chapter in Google's cloud with checkpoint caching (safe Cancel & Resume), and losslessly concatenate the MP4 chapters on-device via `MediaExtractor` + `MediaMuxer` (zero re-encoding)
   - **6 Repetitious-Safe Visual Templates (`Auto-Rotate`)**: *Blueprint Cyan*, *Torchlight Stone*, *Telegraph Noir*, *Crimson Lore*, *Abyssal Sonar*, and *Desert Copper* — auto-rotated per video to help satisfy YouTube's Repetitious Content policy
   - **Cloud Voice Vibes**: *Auto-Match*, *Dark Onyx*, *Warm Baritone*, *Thriller Blend*, and *Punchy Mystery*
   - **Channel Recipes & Quick Topic Chips**: *Lost Relics*, *AI & Tech*, *History*, *Storytime*, *Quiz / Facts*, *Repo / App*, *Custom*

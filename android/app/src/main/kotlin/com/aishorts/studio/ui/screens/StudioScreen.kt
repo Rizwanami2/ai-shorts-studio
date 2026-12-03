@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,11 +74,34 @@ import com.aishorts.studio.ui.components.StudioSegmentedBar
 import com.aishorts.studio.util.CoverGenerator
 import com.aishorts.studio.util.MediaHelper
 import com.aishorts.studio.util.VideoUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
+
+private val SHORT_DURATION_PRESETS = listOf(5, 10, 15)
+private val LONG_DURATION_PRESETS = listOf(5, 10, 15, 60, 180, 300, 600)
+
+private fun formatDurationLabel(seconds: Int): String =
+  if (seconds >= 60) {
+    val mins = seconds / 60
+    val rem = seconds % 60
+    if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+  } else {
+    "${seconds}s"
+  }
+
+private fun sanitizeJobKey(topic: String, durationSec: Int, ratio: String, resolution: String, themeId: String): String {
+  val slug = topic.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(32).ifBlank { "video" }
+  return "${slug}_${durationSec}s_${ratio.replace(":", "x")}_${resolution}_${themeId}"
+}
 
 private enum class StudioMode(val id: String, val label: String) {
   AI_VIDEO("video", "AI Video"),
@@ -136,6 +160,7 @@ fun StudioScreen(
   var regeneratingSceneIdx by remember { mutableIntStateOf(-1) }
   var isBoostingSeo by remember { mutableStateOf(false) }
   var isGenerating by remember { mutableStateOf(false) }
+  var activeGenerationJob by remember { mutableStateOf<Job?>(null) }
   var progress by remember { mutableIntStateOf(0) }
   var statusText by remember { mutableStateOf("") }
   var isError by remember { mutableStateOf(false) }
@@ -167,7 +192,12 @@ fun StudioScreen(
   val hasGeminiKey = preferences.getGeminiApiKey().isNotEmpty()
   val busy = isWritingScript || isGenerating || isIngesting || isBoostingSeo || regeneratingSceneIdx >= 0
   val effectiveDuration =
-    if (mode == StudioMode.FROM_IMAGE && endImageUri != null && duration > 10) 10 else duration
+    when {
+      mode == StudioMode.FROM_IMAGE && endImageUri != null -> duration.coerceIn(5, 10)
+      mode == StudioMode.FROM_IMAGE -> duration.coerceIn(5, 15)
+      else -> duration.coerceIn(5, GeminiRestClient.MAX_LONG_VIDEO_SECONDS)
+    }
+  val activeChapterCount = GeminiRestClient.computeChapterDurations(effectiveDuration).size
 
   val parsedTags =
     hashtagsText
@@ -357,18 +387,33 @@ fun StudioScreen(
           label = { Text(aspectRatio) },
         )
         FilterChip(
-          selected = false,
+          selected = effectiveDuration > GeminiRestClient.MAX_SINGLE_CLIP_SECONDS,
           enabled = !busy,
           onClick = {
-            duration =
-              when {
-                mode == StudioMode.FROM_IMAGE && endImageUri != null -> if (duration == 5) 10 else 5
-                duration == 5 -> 10
-                duration == 10 -> 15
-                else -> 5
-              }
+            if (mode == StudioMode.FROM_IMAGE) {
+              duration =
+                if (endImageUri != null) {
+                  if (duration == 5) 10 else 5
+                } else {
+                  when (duration) {
+                    5 -> 10
+                    10 -> 15
+                    else -> 5
+                  }
+                }
+            } else {
+              val idx = LONG_DURATION_PRESETS.indexOf(effectiveDuration)
+              duration =
+                if (idx >= 0) LONG_DURATION_PRESETS[(idx + 1) % LONG_DURATION_PRESETS.size]
+                else 15
+            }
           },
-          label = { Text("${effectiveDuration}s") },
+          label = {
+            Text(
+              if (activeChapterCount > 1) "${formatDurationLabel(effectiveDuration)} (${activeChapterCount}ch)"
+              else formatDurationLabel(effectiveDuration),
+            )
+          },
         )
         FilterChip(
           selected = false,
@@ -390,6 +435,23 @@ fun StudioScreen(
           )
         }
       }
+
+      if (mode != StudioMode.FROM_IMAGE) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          LONG_DURATION_PRESETS.forEach { presetSec ->
+            FilterChip(
+              selected = effectiveDuration == presetSec,
+              enabled = !busy,
+              onClick = { duration = presetSec },
+              label = { Text(formatDurationLabel(presetSec)) },
+            )
+          }
+        }
+      }
     }
 
     // Primary Action Row
@@ -406,24 +468,43 @@ fun StudioScreen(
               if (autoRotateTheme) {
                 ChannelRecipes.VISUAL_THEMES[preferences.peekThemeIndex(ChannelRecipes.VISUAL_THEMES.size)]
               } else selectedTheme
-            statusText = "Drafting script with ${activeTextProvider.label}..."
+            val chapters = GeminiRestClient.computeChapterDurations(effectiveDuration)
+            statusText =
+              if (chapters.size > 1) "Drafting ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
+              else "Drafting script with ${activeTextProvider.label}..."
             try {
               val plan =
-                aiText.generateScriptPlan(
-                  topic = topic.trim(),
-                  language = language,
-                  style = style,
-                  sceneCount = 3,
-                  aspectRatio = aspectRatio,
-                  recipe = selectedRecipe,
-                  theme = activeTheme,
-                  ingestedSource = ingestedSource,
-                )
+                if (chapters.size > 1) {
+                  aiText.generateLongFormPlan(
+                    topic = topic.trim(),
+                    language = language,
+                    style = style,
+                    chapterDurations = chapters,
+                    aspectRatio = aspectRatio,
+                    recipe = selectedRecipe,
+                    theme = activeTheme,
+                    ingestedSource = ingestedSource,
+                    onProgress = { msg -> statusText = msg },
+                  )
+                } else {
+                  aiText.generateScriptPlan(
+                    topic = topic.trim(),
+                    language = language,
+                    style = style,
+                    sceneCount = 3,
+                    aspectRatio = aspectRatio,
+                    recipe = selectedRecipe,
+                    theme = activeTheme,
+                    ingestedSource = ingestedSource,
+                  )
+                }
               scriptPlan = plan
               title = plan.title
               description = plan.description
               hashtagsText = plan.hashtags.joinToString(" ") { if (it.startsWith("#")) it else "#$it" }
-              statusText = "Script & SEO package ready!"
+              statusText =
+                if (chapters.size > 1) "Ready: ${plan.scenes.size} chapters (${formatDurationLabel(effectiveDuration)})!"
+                else "Script & SEO package ready!"
             } catch (e: Exception) {
               isError = true
               statusText = "Script error: ${e.message}"
@@ -453,183 +534,329 @@ fun StudioScreen(
           hasGeminiKey &&
           (mode != StudioMode.FROM_IMAGE || startImageUri != null)
 
+      if (isGenerating) {
+        OutlinedButton(
+          onClick = { activeGenerationJob?.cancel() },
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.weight(0.75f).height(50.dp),
+        ) {
+          Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Cancel")
+        }
+      }
+
       Button(
         onClick = {
-          scope.launch {
-            isGenerating = true
-            isError = false
-            progress = 10
-            generatedVideo = null
-            statusText = "Connecting to Gemini cloud..."
-
-            val videoId = UUID.randomUUID().toString().replace("-", "").take(12)
-            val outFile = store.videoFile(videoId)
-            val thumbFile = store.thumbFile(videoId)
-            val coverFile = store.coverFile(videoId)
-
-            try {
-              val geminiKey = preferences.getGeminiApiKey()
-              val cleanTopic = topic.trim()
-
-              val chosenTheme =
-                if (autoRotateTheme) {
-                  val idx = preferences.getAndAdvanceThemeIndex(ChannelRecipes.VISUAL_THEMES.size)
-                  ChannelRecipes.VISUAL_THEMES[idx].also { selectedTheme = it }
-                } else selectedTheme
-
-              val chosenVoice =
-                if (selectedVoice.id == "auto") {
-                  ChannelRecipes.VOICE_PRESETS.firstOrNull { it.id == chosenTheme.recommendedVoiceId }
-                    ?: selectedVoice
-                } else selectedVoice
-
-              var resultTitle =
-                title.trim().ifEmpty {
-                  if (aspectRatio == "9:16") "$cleanTopic #Shorts" else cleanTopic
-                }
-              var resultDesc = description.trim().ifEmpty { "Explore the story of $cleanTopic." }
-              var resultTags =
-                parsedTags.ifEmpty {
-                  if (aspectRatio == "9:16") listOf("Shorts", "Mystery", "History")
-                  else listOf("Mystery", "Documentary", "History")
-                }
-              var fbCaption = scriptPlan?.facebook_caption.orEmpty()
-              var pinnedComment = scriptPlan?.pinned_comment.orEmpty()
-              var istSlot =
-                scriptPlan?.recommended_ist_slot.orEmpty().ifBlank {
-                  ChannelRecipes.recommendedIstSlot(aspectRatio)
-                }
-
-              val promptToUse: String
-              val resultMode: String
-              val startB64: String?
-              val endB64: String?
-
-              if (mode != StudioMode.FROM_IMAGE && narratedMode) {
-                val plan =
-                  scriptPlan ?: run {
-                    statusText = "Writing script (${chosenTheme.label})..."
-                    progress = 22
-                    aiText.generateScriptPlan(
-                      topic = cleanTopic,
-                      language = language,
-                      style = style,
-                      sceneCount = 3,
-                      aspectRatio = aspectRatio,
-                      recipe = selectedRecipe,
-                      theme = chosenTheme,
-                      ingestedSource = ingestedSource,
-                    ).also { generated ->
-                      scriptPlan = generated
-                    }
-                  }
-                resultTitle = title.trim().ifEmpty { plan.title }
-                resultDesc = description.trim().ifEmpty { plan.description }
-                resultTags = parsedTags.ifEmpty { plan.hashtags }
-                fbCaption = plan.facebook_caption
-                pinnedComment = plan.pinned_comment
-                istSlot =
-                  plan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) }
-                promptToUse =
-                  GeminiRestClient.buildNarratedOmniPrompt(
-                    plan = plan,
-                    language = language,
-                    durationSec = effectiveDuration,
-                    style = style,
-                    aspectRatio = aspectRatio,
-                    theme = chosenTheme,
-                    voice = chosenVoice,
-                  )
-                startB64 = null
-                endB64 = null
-                resultMode = if (mode == StudioMode.FROM_LINK) "link_narrated" else "narrated_omni"
-              } else {
-                promptToUse =
-                  scriptPlan?.video_prompt?.takeIf { it.isNotBlank() }
-                    ?: "Create a $aspectRatio video about $cleanTopic ($style style, spoken language: $language). ${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Zero screen watermarks."
-                startB64 =
-                  if (mode == StudioMode.FROM_IMAGE) {
-                    startImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
-                  } else null
-                endB64 =
-                  if (mode == StudioMode.FROM_IMAGE) {
-                    endImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
-                  } else null
-                resultMode = if (mode == StudioMode.FROM_IMAGE) "image_to_video" else "text_to_video"
-              }
-
-              statusText = "Rendering $aspectRatio video (${chosenTheme.label})..."
-              progress = 45
-              val (videoBytes, interactionId) =
-                gemini.generateOmniVideo(
-                  apiKey = geminiKey,
-                  topic = cleanTopic,
-                  prompt = promptToUse,
-                  language = language,
-                  durationSec = effectiveDuration,
-                  resolution = resolution,
-                  aspectRatio = aspectRatio,
-                  startImageBase64 = startB64,
-                  endImageBase64 = endB64,
-                )
-
-              statusText = "Creating Cover PNG & saving..."
-              progress = 90
-              val item =
-                withContext(Dispatchers.IO) {
-                  outFile.writeBytes(videoBytes)
-                  val hasThumb = VideoUtil.extractThumbnail(outFile, thumbFile)
-                  val hasCover =
-                    CoverGenerator.generateCoverPng(
-                      context = context,
-                      sourceThumbFile = thumbFile.takeIf { hasThumb },
-                      outCoverFile = coverFile,
-                      title = resultTitle,
-                      brandLabel = preferences.getBrandLabel(),
-                      theme = chosenTheme,
-                      aspectRatio = aspectRatio,
-                    )
-                  val actualDuration = VideoUtil.measureDurationSeconds(outFile)
-                  store.upsertVideo(
-                    VideoItem(
-                      id = videoId,
-                      title = resultTitle.take(100),
-                      description = resultDesc,
-                      hashtags = resultTags,
-                      topic = cleanTopic,
-                      mode = resultMode,
-                      duration_seconds = actualDuration,
-                      resolution = resolution,
-                      aspect_ratio = aspectRatio,
-                      template_used = chosenTheme.id,
-                      voice_used = chosenVoice.id,
-                      language = language,
-                      created_at = Instant.now().toString(),
-                      file_path = outFile.absolutePath,
-                      thumbnail_path = if (hasThumb) thumbFile.absolutePath else null,
-                      cover_path = if (hasCover) coverFile.absolutePath else null,
-                      interaction_id = interactionId,
-                      facebook_caption = fbCaption,
-                      pinned_comment = pinnedComment,
-                      recommended_ist_slot = istSlot,
-                      file_size_bytes = outFile.length(),
-                    )
-                  )
-                }
-              progress = 100
-              generatedVideo = item
+          activeGenerationJob =
+            scope.launch {
+              isGenerating = true
               isError = false
-              statusText = "Done! Saved MP4 & Cover PNG (${chosenTheme.label})."
-            } catch (e: Exception) {
-              outFile.delete()
-              thumbFile.delete()
-              coverFile.delete()
-              isError = true
-              statusText = "Generation failed: ${e.message}"
-            } finally {
-              isGenerating = false
+              progress = 6
+              generatedVideo = null
+              statusText = "Connecting to Gemini cloud..."
+
+              val videoId = UUID.randomUUID().toString().replace("-", "").take(12)
+              val outFile = store.videoFile(videoId)
+              val thumbFile = store.thumbFile(videoId)
+              val coverFile = store.coverFile(videoId)
+
+              try {
+                val geminiKey = preferences.getGeminiApiKey()
+                val cleanTopic = topic.trim()
+
+                val chosenTheme =
+                  if (autoRotateTheme) {
+                    val idx = preferences.getAndAdvanceThemeIndex(ChannelRecipes.VISUAL_THEMES.size)
+                    ChannelRecipes.VISUAL_THEMES[idx].also { selectedTheme = it }
+                  } else selectedTheme
+
+                val chosenVoice =
+                  if (selectedVoice.id == "auto") {
+                    ChannelRecipes.VOICE_PRESETS.firstOrNull { it.id == chosenTheme.recommendedVoiceId }
+                      ?: selectedVoice
+                  } else selectedVoice
+
+                var resultTitle =
+                  title.trim().ifEmpty {
+                    if (aspectRatio == "9:16" && effectiveDuration <= 60) "$cleanTopic #Shorts" else cleanTopic
+                  }
+                var resultDesc = description.trim().ifEmpty { "Explore the story of $cleanTopic." }
+                var resultTags =
+                  parsedTags.ifEmpty {
+                    if (aspectRatio == "9:16") listOf("Shorts", "Mystery", "History")
+                    else listOf("Mystery", "Documentary", "History")
+                  }
+                var fbCaption = scriptPlan?.facebook_caption.orEmpty()
+                var pinnedComment = scriptPlan?.pinned_comment.orEmpty()
+                var istSlot =
+                  scriptPlan?.recommended_ist_slot.orEmpty().ifBlank {
+                    ChannelRecipes.recommendedIstSlot(aspectRatio)
+                  }
+
+                val chapters = GeminiRestClient.computeChapterDurations(effectiveDuration)
+                var finalInteractionId: String? = null
+                val resultMode: String
+
+                if (chapters.size == 1) {
+                  val singleSec = chapters.first()
+                  val promptToUse: String
+                  val startB64: String?
+                  val endB64: String?
+
+                  if (mode != StudioMode.FROM_IMAGE && narratedMode) {
+                    val plan =
+                      scriptPlan ?: run {
+                        statusText = "Writing script (${chosenTheme.label})..."
+                        progress = 22
+                        aiText.generateScriptPlan(
+                          topic = cleanTopic,
+                          language = language,
+                          style = style,
+                          sceneCount = 3,
+                          aspectRatio = aspectRatio,
+                          recipe = selectedRecipe,
+                          theme = chosenTheme,
+                          ingestedSource = ingestedSource,
+                        ).also { generated ->
+                          scriptPlan = generated
+                        }
+                      }
+                    resultTitle = title.trim().ifEmpty { plan.title }
+                    resultDesc = description.trim().ifEmpty { plan.description }
+                    resultTags = parsedTags.ifEmpty { plan.hashtags }
+                    fbCaption = plan.facebook_caption
+                    pinnedComment = plan.pinned_comment
+                    istSlot =
+                      plan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) }
+                    promptToUse =
+                      GeminiRestClient.buildNarratedOmniPrompt(
+                        plan = plan,
+                        language = language,
+                        durationSec = singleSec,
+                        style = style,
+                        aspectRatio = aspectRatio,
+                        theme = chosenTheme,
+                        voice = chosenVoice,
+                      )
+                    startB64 = null
+                    endB64 = null
+                    resultMode = if (mode == StudioMode.FROM_LINK) "link_narrated" else "narrated_omni"
+                  } else {
+                    promptToUse =
+                      scriptPlan?.video_prompt?.takeIf { it.isNotBlank() }
+                        ?: "Create a $aspectRatio video about $cleanTopic ($style style, spoken language: $language). ${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Zero screen watermarks."
+                    startB64 =
+                      if (mode == StudioMode.FROM_IMAGE) {
+                        startImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
+                      } else null
+                    endB64 =
+                      if (mode == StudioMode.FROM_IMAGE) {
+                        endImageUri?.let { MediaHelper.encodeImageUriToBase64(context, it).getOrThrow() }
+                      } else null
+                    resultMode = if (mode == StudioMode.FROM_IMAGE) "image_to_video" else "text_to_video"
+                  }
+
+                  statusText = "Rendering $aspectRatio video (${chosenTheme.label})..."
+                  progress = 45
+                  val (videoBytes, interactionId) =
+                    gemini.generateOmniVideo(
+                      apiKey = geminiKey,
+                      topic = cleanTopic,
+                      prompt = promptToUse,
+                      language = language,
+                      durationSec = singleSec,
+                      resolution = resolution,
+                      aspectRatio = aspectRatio,
+                      startImageBase64 = startB64,
+                      endImageBase64 = endB64,
+                    )
+                  finalInteractionId = interactionId
+                  withContext(Dispatchers.IO) { outFile.writeBytes(videoBytes) }
+                } else {
+                  val plan =
+                    if (narratedMode) {
+                      val existing = scriptPlan
+                      val readyPlan =
+                        if (existing != null && existing.scenes.size >= chapters.size) {
+                          existing
+                        } else {
+                          statusText =
+                            "Planning ${chapters.size}-chapter script (${formatDurationLabel(effectiveDuration)})..."
+                          progress = 12
+                          aiText.generateLongFormPlan(
+                            topic = cleanTopic,
+                            language = language,
+                            style = style,
+                            chapterDurations = chapters,
+                            aspectRatio = aspectRatio,
+                            recipe = selectedRecipe,
+                            theme = chosenTheme,
+                            ingestedSource = ingestedSource,
+                            onProgress = { msg -> statusText = msg },
+                          ).also { generated ->
+                            scriptPlan = generated
+                          }
+                        }
+                      resultTitle = title.trim().ifEmpty { readyPlan.title }
+                      resultDesc = description.trim().ifEmpty { readyPlan.description }
+                      resultTags = parsedTags.ifEmpty { readyPlan.hashtags }
+                      fbCaption = readyPlan.facebook_caption
+                      pinnedComment = readyPlan.pinned_comment
+                      istSlot =
+                        readyPlan.recommended_ist_slot.ifBlank { ChannelRecipes.recommendedIstSlot(aspectRatio) }
+                      readyPlan
+                    } else {
+                      scriptPlan
+                    }
+
+                  resultMode =
+                    when {
+                      mode == StudioMode.FROM_LINK -> "link_long"
+                      narratedMode -> "long_narrated"
+                      else -> "long_omni"
+                    }
+
+                  val jobKey =
+                    sanitizeJobKey(cleanTopic, effectiveDuration, aspectRatio, resolution, chosenTheme.id)
+                  val jobDir = File(context.cacheDir, "long_jobs/$jobKey").apply { mkdirs() }
+                  val chapterFiles = mutableListOf<File>()
+
+                  for ((idx, chSec) in chapters.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val chNum = idx + 1
+                    val chFile = File(jobDir, "ch_${chNum.toString().padStart(2, '0')}.mp4")
+                    progress = 16 + (idx * 70) / chapters.size
+
+                    if (chFile.exists() && chFile.length() > 1024L) {
+                      statusText = "Resuming: reusing chapter $chNum/${chapters.size}..."
+                      chapterFiles.add(chFile)
+                      continue
+                    }
+
+                    statusText =
+                      "Rendering chapter $chNum/${chapters.size} (${formatDurationLabel(effectiveDuration)} total)..."
+                    val scene = plan?.scenes?.getOrNull(idx)
+                    val prevScene = if (idx > 0) plan?.scenes?.getOrNull(idx - 1) else null
+                    val chPrompt =
+                      if (scene != null && plan != null) {
+                        val miniPlan =
+                          plan.copy(
+                            hook =
+                              if (idx == 0) plan.hook
+                              else "Seamless continuation after: ${prevScene?.caption_text ?: resultTitle}",
+                            scenes = listOf(scene),
+                          )
+                        GeminiRestClient.buildNarratedOmniPrompt(
+                          plan = miniPlan,
+                          language = language,
+                          durationSec = chSec,
+                          style = style,
+                          aspectRatio = aspectRatio,
+                          theme = chosenTheme,
+                          voice = chosenVoice,
+                        ) + " Chapter $chNum of ${chapters.size} for \"$resultTitle\". Keep visual style, voiceover tone, and lighting continuous."
+                      } else {
+                        "Create Chapter $chNum of ${chapters.size} ($chSec-second $aspectRatio segment) for a video about $cleanTopic ($style style, spoken language: $language). " +
+                          "${chosenTheme.paletteDesc}. ${chosenVoice.promptCue}. Maintain seamless visual continuity and zero watermarks."
+                      }
+
+                    val (chBytes, chInteractionId) =
+                      gemini.generateOmniVideo(
+                        apiKey = geminiKey,
+                        topic = "$cleanTopic (Ch $chNum/${chapters.size})",
+                        prompt = chPrompt,
+                        language = language,
+                        durationSec = chSec,
+                        resolution = resolution,
+                        aspectRatio = aspectRatio,
+                      )
+                    if (finalInteractionId == null) finalInteractionId = chInteractionId
+
+                    withContext(Dispatchers.IO) {
+                      val tmpFile = File(jobDir, "ch_${chNum.toString().padStart(2, '0')}.tmp")
+                      tmpFile.writeBytes(chBytes)
+                      if (chFile.exists()) chFile.delete()
+                      if (!tmpFile.renameTo(chFile)) {
+                        tmpFile.copyTo(chFile, overwrite = true)
+                        tmpFile.delete()
+                      }
+                    }
+                    chapterFiles.add(chFile)
+                  }
+
+                  statusText = "Stitching ${chapterFiles.size} cloud chapters..."
+                  progress = 88
+                  withContext(Dispatchers.IO) {
+                    VideoUtil.concatMp4Files(chapterFiles, outFile)
+                    jobDir.deleteRecursively()
+                  }
+                }
+
+                statusText = "Creating Cover PNG & saving..."
+                progress = 93
+                val item =
+                  withContext(Dispatchers.IO) {
+                    val hasThumb = VideoUtil.extractThumbnail(outFile, thumbFile)
+                    val hasCover =
+                      CoverGenerator.generateCoverPng(
+                        context = context,
+                        sourceThumbFile = thumbFile.takeIf { hasThumb },
+                        outCoverFile = coverFile,
+                        title = resultTitle,
+                        brandLabel = preferences.getBrandLabel(),
+                        theme = chosenTheme,
+                        aspectRatio = aspectRatio,
+                      )
+                    val actualDuration = VideoUtil.measureDurationSeconds(outFile)
+                    store.upsertVideo(
+                      VideoItem(
+                        id = videoId,
+                        title = resultTitle.take(100),
+                        description = resultDesc,
+                        hashtags = resultTags,
+                        topic = cleanTopic,
+                        mode = resultMode,
+                        duration_seconds = actualDuration,
+                        resolution = resolution,
+                        aspect_ratio = aspectRatio,
+                        template_used = chosenTheme.id,
+                        voice_used = chosenVoice.id,
+                        language = language,
+                        created_at = Instant.now().toString(),
+                        file_path = outFile.absolutePath,
+                        thumbnail_path = if (hasThumb) thumbFile.absolutePath else null,
+                        cover_path = if (hasCover) coverFile.absolutePath else null,
+                        interaction_id = finalInteractionId,
+                        facebook_caption = fbCaption,
+                        pinned_comment = pinnedComment,
+                        recommended_ist_slot = istSlot,
+                        file_size_bytes = outFile.length(),
+                      )
+                    )
+                  }
+                progress = 100
+                generatedVideo = item
+                isError = false
+                statusText =
+                  "Done! Saved ${formatDurationLabel(item.duration_seconds.roundToInt())} MP4 & Cover PNG."
+              } catch (_: CancellationException) {
+                outFile.delete()
+                thumbFile.delete()
+                coverFile.delete()
+                isError = false
+                statusText = "Generation cancelled. Completed chapters cached for resume."
+              } catch (e: Exception) {
+                outFile.delete()
+                thumbFile.delete()
+                coverFile.delete()
+                isError = true
+                statusText = "Generation failed: ${e.message}"
+              } finally {
+                isGenerating = false
+                activeGenerationJob = null
+              }
             }
-          }
         },
         enabled = canGenerate,
         shape = RoundedCornerShape(14.dp),
@@ -810,7 +1037,7 @@ fun StudioScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text(video.title, style = MaterialTheme.typography.titleMedium)
             Text(
-              "${video.aspect_ratio} • ${video.duration_seconds}s • ${video.resolution} • ${video.template_used}",
+              "${video.aspect_ratio} • ${formatDurationLabel(video.duration_seconds.roundToInt())} • ${video.resolution} • ${video.template_used}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -842,6 +1069,30 @@ fun StudioScreen(
         Text("Studio Style & Cloud Options", style = MaterialTheme.typography.titleLarge)
 
         if (mode != StudioMode.FROM_IMAGE) {
+          Text(
+            "Target Duration: ${formatDurationLabel(effectiveDuration)} ($activeChapterCount ${if (activeChapterCount == 1) "clip" else "chapters"})",
+            style = MaterialTheme.typography.titleSmall,
+          )
+          Slider(
+            value = (effectiveDuration.coerceAtLeast(60) / 60f).coerceIn(1f, 10f),
+            onValueChange = { mins -> duration = (mins.roundToInt().coerceIn(1, 10)) * 60 },
+            valueRange = 1f..10f,
+            steps = 8,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            LONG_DURATION_PRESETS.forEach { presetSec ->
+              FilterChip(
+                selected = effectiveDuration == presetSec,
+                onClick = { duration = presetSec },
+                label = { Text(formatDurationLabel(presetSec)) },
+              )
+            }
+          }
+
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

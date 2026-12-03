@@ -165,4 +165,25 @@ class StandaloneStudioTests {
     val fenced = "```json\n{\"hello\": \"world\"}\n```"
     assertEquals("{\"hello\": \"world\"}", AiTextClient.extractJsonBlock(fenced))
   }
+
+  @Test
+  fun computeChapterDurationsSplitsUpToTenMinutesWithinClipBounds() {
+    assertEquals(listOf(10), GeminiRestClient.computeChapterDurations(10))
+    assertEquals(listOf(15), GeminiRestClient.computeChapterDurations(15))
+    assertEquals(listOf(13, 3), GeminiRestClient.computeChapterDurations(16))
+    assertEquals(listOf(14, 3), GeminiRestClient.computeChapterDurations(17))
+    assertEquals(listOf(15, 13, 3), GeminiRestClient.computeChapterDurations(31))
+    assertEquals(listOf(15, 15, 15, 15), GeminiRestClient.computeChapterDurations(60))
+
+    val tenMin = GeminiRestClient.computeChapterDurations(600)
+    assertEquals(40, tenMin.size)
+    assertEquals(600, tenMin.sum())
+    assertTrue(tenMin.all { it == 15 })
+
+    for (sec in 3..600) {
+      val chapters = GeminiRestClient.computeChapterDurations(sec)
+      assertEquals(sec, chapters.sum())
+      assertTrue(chapters.all { it in 3..15 })
+    }
+  }
 }

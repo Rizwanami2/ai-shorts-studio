@@ -29,11 +29,31 @@ class GeminiRestClient {
   companion object {
     const val MODEL_SCRIPT = "gemini-4-hydrogen"
     const val MODEL_VIDEO = "gemini-omni-1.2-flash"
+    const val MAX_SINGLE_CLIP_SECONDS = 15
+    const val MAX_LONG_VIDEO_SECONDS = 600
 
     private const val API_V1 = "https://generativelanguage.googleapis.com/v1"
     private const val API_V1BETA = "https://generativelanguage.googleapis.com/v1beta"
     private const val UPLOAD_V1BETA = "https://generativelanguage.googleapis.com/upload/v1beta/files"
     private const val REVISION_HEADER = "2026-05-20"
+
+    /**
+     * Splits any total duration (3..600s) into sequential cloud clips each within Gemini Omni's
+     * single-generation 3..15s window, adjusting the penultimate clip if the tail is 1..2s.
+     */
+    fun computeChapterDurations(totalSeconds: Int): List<Int> {
+      val clamped = totalSeconds.coerceIn(3, MAX_LONG_VIDEO_SECONDS)
+      if (clamped <= MAX_SINGLE_CLIP_SECONDS) return listOf(clamped)
+      val fullChapters = clamped / MAX_SINGLE_CLIP_SECONDS
+      val remainder = clamped % MAX_SINGLE_CLIP_SECONDS
+      return when (remainder) {
+        0 -> List(fullChapters) { MAX_SINGLE_CLIP_SECONDS }
+        1, 2 ->
+          List(fullChapters - 1) { MAX_SINGLE_CLIP_SECONDS } +
+            listOf(MAX_SINGLE_CLIP_SECONDS - (3 - remainder), 3)
+        else -> List(fullChapters) { MAX_SINGLE_CLIP_SECONDS } + listOf(remainder)
+      }
+    }
 
     fun buildNarratedOmniPrompt(
       plan: ScriptPlan,
