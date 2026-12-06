@@ -577,5 +577,36 @@ class StandaloneStudioTests {
         nowInstant = now,
       )
     assertEquals(now.plusSeconds(600L).epochSecond, clampedEpoch)
+
+    val pagesJson =
+      """
+      {
+        "data": [
+          {
+            "id": "101010101",
+            "name": "Mystery Vault Official",
+            "access_token": "PAGE_TOK_1",
+            "instagram_business_account": {
+              "id": "17841400999",
+              "username": "mysteryvault.ig"
+            }
+          },
+          {
+            "id": "202020202",
+            "name": "Tech Pulse",
+            "access_token": "PAGE_TOK_2"
+          }
+        ]
+      }
+      """.trimIndent()
+    val discovered = com.aishorts.studio.network.MetaSocialClient.parseDiscoveredPagesJson(pagesJson)
+    assertEquals(2, discovered.size)
+    assertEquals("101010101", discovered[0].pageId)
+    assertEquals("Mystery Vault Official", discovered[0].pageName)
+    assertEquals("PAGE_TOK_1", discovered[0].pageAccessToken)
+    assertEquals("17841400999", discovered[0].igUserId)
+    assertEquals("mysteryvault.ig", discovered[0].igUsername)
+    assertEquals("202020202", discovered[1].pageId)
+    assertEquals(null, discovered[1].igUserId)
   }
 }

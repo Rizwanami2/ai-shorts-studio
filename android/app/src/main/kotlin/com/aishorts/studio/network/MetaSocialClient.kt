@@ -1,6 +1,7 @@
 package com.aishorts.studio.network
 
 import com.aishorts.studio.data.AppPreferences
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -11,6 +12,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
@@ -18,6 +21,14 @@ data class MetaUploadResult(
   val platform: String,
   val mediaId: String,
   val postUrl: String,
+)
+
+data class DiscoveredMetaAccount(
+  val pageId: String,
+  val pageName: String,
+  val pageAccessToken: String,
+  val igUserId: String?,
+  val igUsername: String?,
 )
 
 /**
@@ -68,6 +79,52 @@ class MetaSocialClient(private val preferences: AppPreferences) {
       val target = Instant.parse(clean)
       val minAllowed = nowInstant.plusSeconds(600L)
       return maxOf(target.epochSecond, minAllowed.epochSecond)
+    }
+
+    /**
+     * Parses Meta Graph API `/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}`
+     * payload (or a single `/me` Page fallback object) using Gson so unit tests run cleanly on JVM.
+     */
+    fun parseDiscoveredPagesJson(
+      rawJson: String,
+      fallbackAccessToken: String = "",
+    ): List<DiscoveredMetaAccount> {
+      val trimmed = rawJson.trim()
+      if (trimmed.isEmpty()) return emptyList()
+      val root = JsonParser.parseString(trimmed).asJsonObject
+      val results = mutableListOf<DiscoveredMetaAccount>()
+
+      fun parseEntry(obj: com.google.gson.JsonObject) {
+        val id = obj.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        if (id.isEmpty()) return
+        val name = obj.get("name")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty().ifBlank { id }
+        val pageToken =
+          obj.get("access_token")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+            .ifBlank { fallbackAccessToken.trim() }
+        val igObj =
+          obj.get("instagram_business_account")?.takeIf { it.isJsonObject }?.asJsonObject
+        val igId = igObj?.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotEmpty() }
+        val igUser = igObj?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotEmpty() }
+        results.add(
+          DiscoveredMetaAccount(
+            pageId = id,
+            pageName = name,
+            pageAccessToken = pageToken,
+            igUserId = igId,
+            igUsername = igUser,
+          )
+        )
+      }
+
+      val dataArr = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray
+      if (dataArr != null) {
+        dataArr.forEach { el ->
+          if (el.isJsonObject) parseEntry(el.asJsonObject)
+        }
+      } else if (root.has("id")) {
+        parseEntry(root)
+      }
+      return results
     }
   }
 
@@ -121,6 +178,47 @@ class MetaSocialClient(private val preferences: AppPreferences) {
           if (!resp.isSuccessful) error(parseGraphError(raw, resp.code))
           val username = JSONObject(raw).optString("username").ifBlank { cleanIgId }
           "Instagram verified: @$username"
+        }
+      }
+    }
+
+  suspend fun fetchPagesAndIgAccounts(userOrPageToken: String): Result<List<DiscoveredMetaAccount>> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val cleanToken = userOrPageToken.trim()
+        require(cleanToken.isNotEmpty()) { "Paste a Meta User Access Token (or Page Token) first." }
+        val encodedToken = URLEncoder.encode(cleanToken, StandardCharsets.UTF_8.name())
+        val fields = URLEncoder.encode("id,name,access_token,instagram_business_account{id,username}", StandardCharsets.UTF_8.name())
+        val accountsReq =
+          Request.Builder()
+            .url("$GRAPH_BASE/me/accounts?fields=$fields&limit=50&access_token=$encodedToken")
+            .get()
+            .build()
+        val accounts =
+          http.newCall(accountsReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              error(parseGraphError(raw, resp.code))
+            }
+            parseDiscoveredPagesJson(raw, fallbackAccessToken = cleanToken)
+          }
+        if (accounts.isNotEmpty()) {
+          return@runCatching accounts
+        }
+        // If user pasted a direct Page Access Token instead of a User Token, probe /me directly
+        val pageFields = URLEncoder.encode("id,name,instagram_business_account{id,username}", StandardCharsets.UTF_8.name())
+        val selfReq =
+          Request.Builder()
+            .url("$GRAPH_BASE/me?fields=$pageFields&access_token=$encodedToken")
+            .get()
+            .build()
+        http.newCall(selfReq).execute().use { resp ->
+          val raw = resp.body?.string().orEmpty()
+          if (resp.isSuccessful) {
+            parseDiscoveredPagesJson(raw, fallbackAccessToken = cleanToken)
+          } else {
+            emptyList()
+          }
         }
       }
     }

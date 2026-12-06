@@ -53,6 +53,7 @@ import com.aishorts.studio.BuildConfig
 import com.aishorts.studio.data.AppPreferences
 import com.aishorts.studio.network.AiTextProvider
 import com.aishorts.studio.network.AppUpdateInfo
+import com.aishorts.studio.network.DiscoveredMetaAccount
 import com.aishorts.studio.network.GeminiRestClient
 import com.aishorts.studio.network.MetaSocialClient
 import com.aishorts.studio.network.YouTubeClient
@@ -123,6 +124,8 @@ fun SettingsScreen(
   var igTokenInput by remember { mutableStateOf(preferences.getInstagramAccessToken()) }
   var autoIgEnabled by remember { mutableStateOf(preferences.isAutoUploadInstagram()) }
   var isTestingMeta by remember { mutableStateOf(false) }
+  var isFetchingMetaPages by remember { mutableStateOf(false) }
+  var discoveredMetaPages by remember { mutableStateOf<List<DiscoveredMetaAccount>>(emptyList()) }
   var metaStatusMsg by remember { mutableStateOf("") }
 
   val secretsFilePicker =
@@ -425,22 +428,105 @@ fun SettingsScreen(
       },
     ) {
       Text(
-        "Enter Meta Graph API tokens for hands-free auto-upload (or leave blank to use quick Share to Facebook/Instagram app).",
+        "Paste your Meta User Access Token (to auto-fetch Page ID + IG account below) or enter Page/IG tokens directly.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
       OutlinedTextField(
-        value = fbPageIdInput,
-        onValueChange = { fbPageIdInput = it },
-        label = { Text("Facebook Page ID") },
+        value = fbTokenInput,
+        onValueChange = { fbTokenInput = it },
+        label = { Text("Meta User Token or Page Access Token") },
+        visualTransformation = PasswordVisualTransformation(),
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
+      OutlinedButton(
+        onClick = {
+          val lookupToken = fbTokenInput.trim().ifBlank { igTokenInput.trim() }
+          if (lookupToken.isBlank()) {
+            metaStatusMsg = "Paste a Meta User Access Token in the token box above first."
+            return@OutlinedButton
+          }
+          scope.launch {
+            isFetchingMetaPages = true
+            metaStatusMsg = "Fetching Facebook Pages & connected Instagram accounts..."
+            metaSocialClient.fetchPagesAndIgAccounts(lookupToken)
+              .onSuccess { pages ->
+                discoveredMetaPages = pages
+                if (pages.isEmpty()) {
+                  metaStatusMsg =
+                    "No Facebook Pages found on this token. Grant pages_show_list & select a Page."
+                } else {
+                  val first = pages.first()
+                  fbPageIdInput = first.pageId
+                  fbTokenInput = first.pageAccessToken
+                  igUserIdInput = first.igUserId.orEmpty()
+                  preferences.setFacebookPageId(first.pageId)
+                  preferences.setFacebookPageAccessToken(first.pageAccessToken)
+                  preferences.setInstagramUserId(first.igUserId.orEmpty())
+                  autoFbEnabled = true
+                  preferences.setAutoUploadFacebook(true)
+                  if (!first.igUserId.isNullOrBlank()) {
+                    autoIgEnabled = true
+                    preferences.setAutoUploadInstagram(true)
+                  }
+                  val igSuffix =
+                    first.igUsername?.let { " + IG @$it" }
+                      ?: first.igUserId?.let { " + IG ($it)" }
+                      ?: " (No IG Business linked)"
+                  metaStatusMsg =
+                    if (pages.size == 1) "Linked '${first.pageName}'$igSuffix!"
+                    else "Found ${pages.size} Pages! Selected '${first.pageName}'$igSuffix."
+                }
+              }
+              .onFailure { err ->
+                metaStatusMsg = "Fetch error: ${err.message}"
+              }
+            isFetchingMetaPages = false
+          }
+        },
+        enabled = !isFetchingMetaPages && !isTestingMeta,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(if (isFetchingMetaPages) "Fetching Pages..." else "1-Tap Fetch My Pages & IG Accounts")
+      }
+      if (discoveredMetaPages.isNotEmpty()) {
+        Text("Detected Pages (${discoveredMetaPages.size})", style = MaterialTheme.typography.labelSmall)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          discoveredMetaPages.forEach { page ->
+            val label =
+              if (!page.igUsername.isNullOrBlank()) "${page.pageName} (@${page.igUsername})"
+              else page.pageName
+            FilterChip(
+              selected = fbPageIdInput == page.pageId,
+              onClick = {
+                fbPageIdInput = page.pageId
+                fbTokenInput = page.pageAccessToken
+                igUserIdInput = page.igUserId.orEmpty()
+                preferences.setFacebookPageId(page.pageId)
+                preferences.setFacebookPageAccessToken(page.pageAccessToken)
+                preferences.setInstagramUserId(page.igUserId.orEmpty())
+                autoFbEnabled = true
+                preferences.setAutoUploadFacebook(true)
+                if (!page.igUserId.isNullOrBlank()) {
+                  autoIgEnabled = true
+                  preferences.setAutoUploadInstagram(true)
+                }
+                metaStatusMsg = "Switched to '${page.pageName}'!"
+              },
+              label = { Text(label) },
+            )
+          }
+        }
+      }
       OutlinedTextField(
-        value = fbTokenInput,
-        onValueChange = { fbTokenInput = it },
-        label = { Text("Facebook Page Access Token") },
-        visualTransformation = PasswordVisualTransformation(),
+        value = fbPageIdInput,
+        onValueChange = { fbPageIdInput = it },
+        label = { Text("Facebook Page ID") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
